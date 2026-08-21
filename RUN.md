@@ -6,7 +6,7 @@
 - Poetry or pip for dependency management
 
 ## Quick Start (Mock Mode - No API Keys Required)
-
+ 
 The application runs in mock mode by default, which simulates AI responses without requiring an Anthropic API key.
 
 ### 1. Install Dependencies

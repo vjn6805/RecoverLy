@@ -6,7 +6,7 @@ from pydantic import BaseModel
 from datetime import datetime
 
 from backend.app.database import get_db
-from backend.app.models import Case, AgentAnalysis, Diagnosis, PolicyDecision, QuorumVote, SagaExecution, Event, Outcome
+from backend.app.models import Case, AgentAnalysis, Diagnosis, PolicyDecision, QuorumVote, QuorumGate, SagaExecution, Event, Outcome
 
 router = APIRouter()
 
@@ -225,7 +225,7 @@ async def get_case_policy(case_id: str, db: Session = Depends(get_db)):
     return policy
 
 
-@router.get("/cases/{case_id}/quorum", response_model=dict)
+@router.get("/cases/{case_id}/quorum")
 async def get_case_quorum(case_id: str, db: Session = Depends(get_db)):
     case = db.query(Case).filter(Case.id == case_id).first()
     if not case:
@@ -233,8 +233,32 @@ async def get_case_quorum(case_id: str, db: Session = Depends(get_db)):
     votes = db.query(QuorumVote).filter(QuorumVote.case_id == case_id).all()
     gate = db.query(QuorumGate).filter(QuorumGate.case_id == case_id).first()
     return {
-        "votes": votes,
-        "gate": gate,
+        "votes": [
+            {
+                "id": v.id,
+                "verifier_id": v.verifier_id,
+                "action_being_verified": v.action_being_verified,
+                "decision": v.decision.value if hasattr(v.decision, 'value') else v.decision,
+                "confidence": v.confidence,
+                "reasoning": v.reasoning,
+                "concerns": v.concerns,
+                "created_at": v.created_at,
+            }
+            for v in votes
+        ],
+        "gate": {
+            "id": gate.id if gate else None,
+            "action_being_verified": gate.action_being_verified if gate else None,
+            "required_votes": gate.required_votes if gate else None,
+            "total_verifiers": gate.total_verifiers if gate else None,
+            "safe_votes": gate.safe_votes if gate else None,
+            "unsafe_votes": gate.unsafe_votes if gate else None,
+            "abstain_votes": gate.abstain_votes if gate else None,
+            "result": gate.result.value if gate and hasattr(gate.result, 'value') else (gate.result if gate else None),
+            "final_reasoning": gate.final_reasoning if gate else None,
+            "escalated_to_human": gate.escalated_to_human if gate else None,
+            "created_at": gate.created_at if gate else None,
+        } if gate else None,
     }
 
 

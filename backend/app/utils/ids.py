@@ -31,6 +31,10 @@ def generate_quorum_vote_id() -> str:
     return generate_id("qrm_")
 
 
+def generate_quorum_gate_id() -> str:
+    return generate_id("gate_")
+
+
 def generate_saga_execution_id() -> str:
     return generate_id("saga_")
 

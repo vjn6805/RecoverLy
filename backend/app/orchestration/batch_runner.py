@@ -28,10 +28,9 @@ from backend.app.saga import (
     SagaStepType,
     SagaStepStatus,
     TERMINAL_STATES,
-    create_default_compensation_registry,
-    CompensationExecutor,
 )
 from backend.app.events import AuditService, create_audit_service
+from backend.app.quorum import QuorumGateService, create_quorum_gate_service
 
 logger = get_logger(__name__)
 
@@ -159,7 +158,11 @@ def _process_case(db: Session, case: Case, correlation_id: str, audit_service: A
     if policy_decision.requires_quorum:
         case.status = CaseStatus.QUORUM_PENDING
         db.commit()
-        quorum_gate = _run_quorum_gate(db, case, policy_decision.allowed_actions, correlation_id, audit_service)
+        
+        quorum_service = create_quorum_gate_service(db)
+        quorum_gate = quorum_service.execute_quorum(
+            case, policy_decision.allowed_actions, correlation_id
+        )
 
         if quorum_gate.result == QuorumResult.REJECTED:
             case.status = CaseStatus.QUORUM_REJECTED
@@ -219,102 +222,6 @@ def _run_policy_engine(db: Session, case: Case, diagnosis: Diagnosis, correlatio
         audit_service.log_policy_escalated(case, policy_decision.escalation_reason or "", correlation_id)
 
     return policy_decision
-
-
-def _run_quorum_gate(db: Session, case: Case, actions: List[str], correlation_id: str, audit_service: AuditService) -> QuorumGate:
-    action_str = ", ".join(actions)
-
-    gate = QuorumGate(
-        case_id=case.id,
-        action_being_verified=action_str,
-        required_votes=settings.quorum_required_votes,
-        total_verifiers=settings.quorum_total_verifiers,
-        safe_votes=0,
-        unsafe_votes=0,
-        abstain_votes=0,
-        result=QuorumResult.PENDING,
-    )
-    db.add(gate)
-    db.commit()
-
-    audit_service.log_quorum_started(case, action_str, settings.quorum_required_votes, settings.quorum_total_verifiers, correlation_id)
-
-    safe_count = 0
-    unsafe_count = 0
-    abstain_count = 0
-
-    for verifier_id in range(1, settings.quorum_total_verifiers + 1):
-        if settings.ai_mode == "mock":
-            decision, confidence, reasoning, concerns = _mock_quorum_verifier(case, actions, verifier_id)
-        else:
-            decision, confidence, reasoning, concerns = _live_quorum_verifier(case, actions, verifier_id)
-
-        vote = QuorumVote(
-            case_id=case.id,
-            verifier_id=verifier_id,
-            action_being_verified=action_str,
-            decision=decision,
-            confidence=confidence,
-            reasoning=reasoning,
-            concerns=concerns,
-        )
-        db.add(vote)
-
-        if decision == QuorumVoteDecision.SAFE:
-            safe_count += 1
-        elif decision == QuorumVoteDecision.UNSAFE:
-            unsafe_count += 1
-        else:
-            abstain_count += 1
-
-        audit_service.log_quorum_vote(case, verifier_id, decision.value, confidence, reasoning, correlation_id)
-
-    gate.safe_votes = safe_count
-    gate.unsafe_votes = unsafe_count
-    gate.abstain_votes = abstain_count
-
-    if safe_count >= settings.quorum_required_votes:
-        gate.result = QuorumResult.APPROVED
-        gate.final_reasoning = f"Quorum achieved: {safe_count}/{settings.quorum_total_verifiers} verifiers approved"
-    else:
-        gate.result = QuorumResult.REJECTED
-        gate.escalated_to_human = True
-        gate.final_reasoning = f"Quorum failed: only {safe_count}/{settings.quorum_total_verifiers} verifiers approved"
-
-    db.commit()
-
-    audit_service.log_quorum_result(case, gate.result.value, safe_count, settings.quorum_total_verifiers, gate.final_reasoning, correlation_id)
-
-    return gate
-
-
-def _mock_quorum_verifier(case: Case, actions: List[str], verifier_id: int):
-    category = case.failure_code.value
-    amount = case.amount
-
-    if category in ["risk_block", "fraud_suspected"]:
-        if verifier_id == 1:
-            return QuorumVoteDecision.UNSAFE, 0.9, "High-risk action, needs human review", ["fraud_risk"]
-        elif verifier_id == 2:
-            return QuorumVoteDecision.UNSAFE, 0.85, "Cannot auto-approve risk-blocked payment", ["compliance"]
-        else:
-            return QuorumVoteDecision.ABSTAIN, 0.5, "Insufficient context", ["needs_human"]
-
-    if category == "do_not_honor" and amount > 5000:
-        if verifier_id <= 2:
-            return QuorumVoteDecision.SAFE, 0.75, "Alternative method offered, customer contact limited", []
-        else:
-            return QuorumVoteDecision.UNSAFE, 0.7, "High value do_not_honor needs review", ["high_value"]
-
-    if "retry" in str(actions).lower() and category in ["issuer_down", "processing_error", "network_timeout"]:
-        return QuorumVoteDecision.SAFE, 0.9, "Safe retry for transient failure", []
-
-    return QuorumVoteDecision.SAFE, 0.8, "Action appears safe", []
-
-
-def _live_quorum_verifier(case: Case, actions: List[str], verifier_id: int):
-    from backend.app.agents.client import call_claude_quorum
-    return call_claude_quorum(case, actions, verifier_id)
 
 
 def _action_to_step_type(action: str) -> SagaStepType:

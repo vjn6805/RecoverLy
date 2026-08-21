@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel, Field
 from typing import Optional, List
 from datetime import datetime
@@ -6,6 +6,9 @@ import uuid
 
 from backend.app.database import get_db
 from backend.app.orchestration.batch_runner import run_batch_recovery, get_batch_status
+from backend.app.models import Case
+from backend.app.quorum import run_quorum_verification, create_deterministic_quorum_scenario
+from sqlalchemy.orm import Session
 
 router = APIRouter()
 
@@ -35,6 +38,23 @@ class BatchStatusResponse(BaseModel):
     started_at: datetime
     completed_at: Optional[datetime]
     current_case_id: Optional[str]
+
+
+class QuorumScenarioRequest(BaseModel):
+    case_id: str
+    scenario: str
+    actions: Optional[List[str]] = Field(default=None)
+
+
+class QuorumScenarioResponse(BaseModel):
+    success: bool
+    scenario: str
+    result: str
+    safe_votes: int
+    unsafe_votes: int
+    abstain_votes: int
+    final_reasoning: str
+    votes: List[dict]
 
 
 @router.post("/batch/run", response_model=RunBatchResponse)
@@ -70,3 +90,37 @@ async def get_batch_cases(run_id: str, skip: int = 0, limit: int = 50):
     if cases is None:
         raise HTTPException(status_code=404, detail="Batch run not found")
     return {"run_id": run_id, "cases": cases}
+
+
+@router.post("/quorum/scenario", response_model=QuorumScenarioResponse)
+async def run_quorum_scenario(request: QuorumScenarioRequest, db: Session = Depends(get_db)):
+    case = db.query(Case).filter(Case.id == request.case_id).first()
+    if not case:
+        raise HTTPException(status_code=404, detail="Case not found")
+
+    actions = request.actions or ["retry_payment"]
+    valid_scenarios = ["3_3_approve", "2_3_approve", "1_3_approve", "0_3_approve", "2_1_abstain", "1_2_abstain"]
+    if request.scenario not in valid_scenarios:
+        raise HTTPException(status_code=400, detail=f"Invalid scenario. Must be one of: {valid_scenarios}")
+
+    outcome = create_deterministic_quorum_scenario(request.scenario, case, actions)
+
+    return QuorumScenarioResponse(
+        success=True,
+        scenario=request.scenario,
+        result=outcome.result.value,
+        safe_votes=outcome.safe_count,
+        unsafe_votes=outcome.unsafe_count,
+        abstain_votes=outcome.abstain_count,
+        final_reasoning=outcome.final_reasoning,
+        votes=[
+            {
+                "verifier_id": v.verifier_id,
+                "decision": v.decision.value,
+                "confidence": v.confidence,
+                "reasoning": v.reasoning,
+                "concerns": v.concerns,
+            }
+            for v in outcome.votes
+        ],
+    )

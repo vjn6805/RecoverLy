@@ -34,6 +34,9 @@ class Controller:
         max_count = max(hypothesis_counts.values())
         top_hypotheses = [h for h, c in hypothesis_counts.items() if c == max_count]
 
+        def _get_hypothesis_value(h):
+            return h.value if hasattr(h, 'value') else h
+
         if max_count >= self.min_agreement:
             final_hypothesis = top_hypotheses[0]
             matching_analyses = [a for a in analyses if a.hypothesis == final_hypothesis]
@@ -43,7 +46,7 @@ class Controller:
                 convergence = ConvergenceStatus.AGREED if max_count == 3 else ConvergenceStatus.PARTIAL_AGREEMENT
                 agreeing = [a.agent_type.value for a in matching_analyses]
                 disagreeing = [a.agent_type.value for a in analyses if a.hypothesis != final_hypothesis]
-                reasoning = f"{'All three' if max_count == 3 else f'{max_count}/3'} agents agreed on {final_hypothesis.value}"
+                reasoning = f"{'All three' if max_count == 3 else f'{max_count}/3'} agents agreed on {_get_hypothesis_value(final_hypothesis)}"
                 escalated = False
             else:
                 convergence = ConvergenceStatus.INSUFFICIENT_CONFIDENCE
@@ -59,14 +62,14 @@ class Controller:
             avg_confidence = sum(confidences) / len(confidences)
             agreeing = []
             disagreeing = agent_types
-            reasoning = f"Disagreement: {', '.join([f'{a.agent_type.value}={a.hypothesis.value}' for a in analyses])}"
+            reasoning = f"Disagreement: {', '.join([f'{a.agent_type.value}={_get_hypothesis_value(a.hypothesis)}' for a in analyses])}"
             escalated = True
 
-        requires_quorum = final_hypothesis in QUORUM_REQUIRED_CATEGORIES
+        requires_quorum = _get_hypothesis_value(final_hypothesis) in [c.value for c in QUORUM_REQUIRED_CATEGORIES]
 
         diagnosis = Diagnosis(
             case_id=case.id,
-            category=final_hypothesis,
+            category=_get_hypothesis_value(final_hypothesis),
             confidence=avg_confidence,
             convergence_status=convergence,
             agreeing_agents=agreeing,
@@ -83,7 +86,7 @@ class Controller:
             f"Controller converged diagnosis",
             extra={
                 "case_id": case.id,
-                "diagnosis": final_hypothesis.value,
+                "diagnosis": _get_hypothesis_value(final_hypothesis),
                 "confidence": avg_confidence,
                 "convergence": convergence.value,
                 "escalated": escalated,
