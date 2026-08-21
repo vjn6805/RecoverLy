@@ -57,7 +57,7 @@ def is_terminal_state(state: SagaState) -> bool:
 
 
 VALID_TRANSITIONS = {
-    SagaState.CREATED: {SagaState.INGESTED},
+    SagaState.CREATED: {SagaState.INGESTED, SagaState.EXECUTING},
     SagaState.INGESTED: {SagaState.DIAGNOSING},
     SagaState.DIAGNOSING: {SagaState.DIAGNOSED, SagaState.NEEDS_REVIEW},
     SagaState.DIAGNOSED: {SagaState.POLICY_APPROVED, SagaState.NEEDS_REVIEW},

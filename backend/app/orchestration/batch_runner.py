@@ -185,7 +185,7 @@ def _process_case(db: Session, case: Case, correlation_id: str, audit_service: A
         db=db,
         case=case,
         correlation_id=correlation_id,
-        action_executor=lambda action, context: simulate_action(case, action),
+        action_executor=lambda action, context, c=case: simulate_action(c, action),
     )
     saga_orchestrator.start(SagaState.EXECUTING)
 

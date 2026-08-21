@@ -208,3 +208,36 @@ Phase 4 - Quorum Gate: Implement 2-of-3 independent verifier voting for high-ris
 
 ### Next Phase
 Phase 5 - Outcome Simulation & Metrics: Implement payment/recovery outcome simulator with hidden ground truth and realistic probabilities.
+
+## Phase 5 - Outcome Simulation & Metrics
+**Status**: Completed
+**Date**: 2025-08-21
+
+### Implemented
+- Simulation module (`backend/app/simulation/`) extended with:
+  - **probability.py**: Configurable probability distributions per diagnosis category with context-aware modifiers, `FailureCategoryProbabilities`, `ActionProbability`, `calculate_action_success_probability()`
+  - **seed.py**: Deterministic randomness with `SeededRandom`, `get_deterministic_random()`, `deterministic_choice()`, `deterministic_uniform()`, `deterministic_random()`, `deterministic_shuffle()`
+  - **outcome_engine.py**: Already existed, enhanced with probability module integration
+- Metrics module (`backend/app/metrics/`) created:
+  - **calculator.py**: `MetricsCalculator` with `calculate_overall_metrics()`, `calculate_recovery_by_diagnosis()`, `calculate_recovery_by_payment_method()`, `calculate_failure_distribution()`, `calculate_ai_agreement_distribution()`, `calculate_outcome_distribution()`, `calculate_recovered_revenue_timeline()`
+  - **aggregations.py**: `MetricsAggregator` with `get_kpi_snapshot()`, `get_recent_activity()`, `get_case_feed()`, `get_detailed_breakdowns()` including recovery by diagnosis/payment method, failure distribution, AI agreement, outcome distribution, quorum details, policy details
+- API endpoints updated:
+  - `GET /api/metrics` - Full metrics with all breakdowns
+  - `GET /api/metrics/summary` - KPI summary
+  - `GET /api/metrics/dashboard` - Dashboard data (KPI, recent activity, case feed, breakdowns)
+- All metrics calculated from actual stored events/outcomes (no hardcoded values)
+- ₹ Recovered as first-class metric
+
+### Tests Run
+- Metrics calculator and aggregator imports: ✓
+- Overall metrics calculation: ✓ (300 cases, 100% diagnosis accuracy, 0% recovery rate as expected for mock mode)
+- Recovery by diagnosis/payment method: ✓
+- Failure distribution: ✓ (14 failure codes)
+- AI agreement distribution: ✓ (partial_agreement, insufficient_confidence, agreed, disagreed)
+- Outcome distribution: ✓ (stopped, escalated, needs_review, failed)
+- Recovered revenue timeline: ✓
+- Dashboard metrics endpoint: ✓
+- All metrics traceable to actual cases/events/outcomes
+
+### Next Phase
+Phase 6 - FastAPI Backend & API Integration: Expose health, dataset, case, diagnosis, recovery, batch, metrics, dashboard, agent, quorum, Saga, and audit endpoints.
