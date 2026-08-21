@@ -21,6 +21,17 @@ from backend.app.config import settings
 from backend.app.orchestration.blackboard import run_blackboard_diagnosis_sync
 from backend.app.orchestration.controller import run_controller
 from backend.app.policies.evaluator import evaluate_policy, create_policy_decision
+from backend.app.simulation.outcome_engine import simulate_action, simulate_final_outcome
+from backend.app.saga import (
+    SagaOrchestrator,
+    SagaState,
+    SagaStepType,
+    SagaStepStatus,
+    TERMINAL_STATES,
+    create_default_compensation_registry,
+    CompensationExecutor,
+)
+from backend.app.events import AuditService, create_audit_service
 
 logger = get_logger(__name__)
 
@@ -32,6 +43,9 @@ def run_batch_recovery(run_id: str, case_ids: Optional[List[str]] = None, limit:
     db = SessionLocal()
     correlation_id = str(uuid.uuid4())
     set_correlation_id(correlation_id)
+
+    audit_service = create_audit_service(db)
+    audit_service.log_batch_started(run_id, 0, correlation_id)
 
     try:
         _batch_status[run_id] = {
@@ -65,7 +79,7 @@ def run_batch_recovery(run_id: str, case_ids: Optional[List[str]] = None, limit:
             set_case_id(case.id)
 
             try:
-                _process_case(db, case, correlation_id)
+                _process_case(db, case, correlation_id, audit_service)
                 _batch_status[run_id]["processed_cases"] += 1
 
                 # Refresh case to avoid expired object issues
@@ -74,7 +88,7 @@ def run_batch_recovery(run_id: str, case_ids: Optional[List[str]] = None, limit:
                 except Exception:
                     # Re-query the case if refresh fails
                     case = db.query(Case).filter(Case.id == case.id).first()
-                
+
                 outcome = db.query(Outcome).filter(Outcome.case_id == case.id).first()
                 if outcome and outcome.recovered_amount > 0:
                     _batch_status[run_id]["succeeded_cases"] += 1
@@ -93,6 +107,8 @@ def run_batch_recovery(run_id: str, case_ids: Optional[List[str]] = None, limit:
         _batch_status[run_id]["completed_at"] = datetime.utcnow()
         _batch_status[run_id]["current_case_id"] = None
 
+        audit_service.log_batch_completed(run_id, _batch_status[run_id], correlation_id)
+
         logger.info(f"Batch recovery completed", extra={"run_id": run_id, **_batch_status[run_id]})
 
     finally:
@@ -100,10 +116,10 @@ def run_batch_recovery(run_id: str, case_ids: Optional[List[str]] = None, limit:
         db.close()
 
 
-def _process_case(db: Session, case: Case, correlation_id: str) -> None:
+def _process_case(db: Session, case: Case, correlation_id: str, audit_service: AuditService) -> None:
     logger.info(f"Processing case", extra={"case_id": case.id})
 
-    _emit_event(db, case.id, EventType.DIAGNOSIS_STARTED, EventActor.SYSTEM, correlation_id=correlation_id)
+    audit_service.log_diagnosis_started(case, correlation_id)
     case.status = CaseStatus.DIAGNOSING
     db.commit()
 
@@ -115,93 +131,97 @@ def _process_case(db: Session, case: Case, correlation_id: str) -> None:
         case.status = CaseStatus.NEEDS_REVIEW
         diagnosis.escalated_to_human = True
         db.commit()
-        _emit_event(db, case.id, EventType.DIAGNOSIS_NEEDS_REVIEW, EventActor.CONTROLLER,
-                    {"reason": diagnosis.controller_reasoning}, correlation_id)
-        _emit_event(db, case.id, EventType.HUMAN_REVIEW_REQUESTED, EventActor.SYSTEM,
-                    {"reason": diagnosis.controller_reasoning}, correlation_id)
+        audit_service.log_diagnosis_needs_review(case, diagnosis.controller_reasoning, correlation_id)
+        audit_service.log_human_review_requested(case, diagnosis.controller_reasoning, correlation_id)
         return
 
     case.status = CaseStatus.DIAGNOSED
-    _emit_event(db, case.id, EventType.DIAGNOSIS_COMMITTED, EventActor.CONTROLLER,
-                {"category": diagnosis.category.value, "confidence": diagnosis.confidence}, correlation_id)
+    audit_service.log_diagnosis_committed(case, diagnosis.category.value, diagnosis.confidence, diagnosis.convergence_status.value, correlation_id)
     db.commit()
 
-    policy_decision = _run_policy_engine(db, case, diagnosis, correlation_id)
+    policy_decision = _run_policy_engine(db, case, diagnosis, correlation_id, audit_service)
 
     if policy_decision.status in [PolicyDecisionStatus.REJECTED, PolicyDecisionStatus.STOPPED]:
         case.status = CaseStatus.STOPPED
         db.commit()
-        _emit_event(db, case.id, EventType.POLICY_STOPPED, EventActor.POLICY_ENGINE,
-                    {"reason": policy_decision.escalation_reason}, correlation_id)
-        _create_outcome(db, case, OutcomeStatus.STOPPED, 0.0, correlation_id)
+        audit_service.log_policy_stopped(case, policy_decision.stopping_rules_triggered or [], correlation_id)
+        _create_outcome(db, case, OutcomeStatus.STOPPED, 0.0, correlation_id, audit_service)
         return
 
     if policy_decision.status == PolicyDecisionStatus.ESCALATED:
         case.status = CaseStatus.ESCALATED
         db.commit()
-        _emit_event(db, case.id, EventType.POLICY_ESCALATED, EventActor.POLICY_ENGINE,
-                    {"reason": policy_decision.escalation_reason}, correlation_id)
-        _emit_event(db, case.id, EventType.HUMAN_REVIEW_REQUESTED, EventActor.SYSTEM,
-                    {"reason": policy_decision.escalation_reason}, correlation_id)
-        _create_outcome(db, case, OutcomeStatus.ESCALATED, 0.0, correlation_id)
+        audit_service.log_policy_escalated(case, policy_decision.escalation_reason or "", correlation_id)
+        audit_service.log_human_review_requested(case, policy_decision.escalation_reason or "", correlation_id)
+        _create_outcome(db, case, OutcomeStatus.ESCALATED, 0.0, correlation_id, audit_service)
         return
 
     if policy_decision.requires_quorum:
         case.status = CaseStatus.QUORUM_PENDING
         db.commit()
-        quorum_gate = _run_quorum_gate(db, case, policy_decision.allowed_actions, correlation_id)
+        quorum_gate = _run_quorum_gate(db, case, policy_decision.allowed_actions, correlation_id, audit_service)
 
         if quorum_gate.result == QuorumResult.REJECTED:
             case.status = CaseStatus.QUORUM_REJECTED
             db.commit()
-            _emit_event(db, case.id, EventType.QUORUM_REJECTED, EventActor.QUORUM_VERIFIER,
-                        {"reasoning": quorum_gate.final_reasoning}, correlation_id)
-            _emit_event(db, case.id, EventType.HUMAN_REVIEW_REQUESTED, EventActor.SYSTEM,
-                        {"reason": "Quorum rejected"}, correlation_id)
-            _create_outcome(db, case, OutcomeStatus.ESCALATED, 0.0, correlation_id)
+            audit_service.log_quorum_result(case, "rejected", quorum_gate.safe_votes, quorum_gate.total_verifiers, quorum_gate.final_reasoning or "", correlation_id)
+            audit_service.log_human_review_requested(case, "Quorum rejected", correlation_id)
+            _create_outcome(db, case, OutcomeStatus.ESCALATED, 0.0, correlation_id, audit_service)
             return
         elif quorum_gate.result == QuorumResult.PENDING:
             case.status = CaseStatus.ESCALATED
             db.commit()
-            _create_outcome(db, case, OutcomeStatus.ESCALATED, 0.0, correlation_id)
+            _create_outcome(db, case, OutcomeStatus.ESCALATED, 0.0, correlation_id, audit_service)
             return
 
-    saga_execution = _run_saga(db, case, policy_decision.allowed_actions, correlation_id)
-
-    if saga_execution.is_terminal:
-        if saga_execution.current_state == SagaState.COMPLETED:
-            case.status = CaseStatus.COMPLETED
-        elif saga_execution.current_state == SagaState.STOPPED:
-            case.status = CaseStatus.STOPPED
-        elif saga_execution.current_state == SagaState.ESCALATED:
-            case.status = CaseStatus.ESCALATED
-        elif saga_execution.current_state == SagaState.FAILED:
-            case.status = CaseStatus.FAILED
+        case.status = CaseStatus.QUORUM_APPROVED
         db.commit()
 
+    # Execute recovery through Saga
+    saga_orchestrator = SagaOrchestrator(
+        db=db,
+        case=case,
+        correlation_id=correlation_id,
+        action_executor=lambda action, context: simulate_action(case, action),
+    )
+    saga_orchestrator.start(SagaState.EXECUTING)
 
-def _run_policy_engine(db: Session, case: Case, diagnosis: Diagnosis, correlation_id: str) -> PolicyDecision:
+    allowed_actions = policy_decision.allowed_actions
+    for action in allowed_actions:
+        step_type = _action_to_step_type(action)
+        result = saga_orchestrator.execute_step(action, step_type, {"action": action})
+
+        if not result.success:
+            # Step failed, saga handles compensation internally
+            saga_orchestrator.complete(SagaState.STOPPED, "Step failed: " + (result.error or "Unknown error"))
+            _create_outcome(db, case, OutcomeStatus.FAILED, 0.0, correlation_id, audit_service)
+            return
+
+    # All steps completed successfully
+    saga_orchestrator.complete(SagaState.COMPLETED, "All recovery steps completed successfully")
+    case.status = CaseStatus.COMPLETED
+    db.commit()
+    _create_outcome(db, case, OutcomeStatus.RECOVERED, case.amount, correlation_id, audit_service)
+
+
+def _run_policy_engine(db: Session, case: Case, diagnosis: Diagnosis, correlation_id: str, audit_service: AuditService) -> PolicyDecision:
     evaluation = evaluate_policy(db, case, diagnosis.category)
-    
-    _emit_event(db, case.id, EventType.POLICY_EVALUATED, EventActor.POLICY_ENGINE,
-                {"category": diagnosis.category.value, "actions": [a.value for a in evaluation.allowed_actions]}, correlation_id)
-    
+
+    audit_service.log_policy_evaluated(case, diagnosis.category.value, [a.value for a in evaluation.allowed_actions], correlation_id)
+
     policy_decision = create_policy_decision(db, case, diagnosis.category, evaluation)
-    
+
     if policy_decision.status == PolicyDecisionStatus.APPROVED:
-        _emit_event(db, case.id, EventType.POLICY_APPROVED, EventActor.POLICY_ENGINE,
-                    {"actions": policy_decision.allowed_actions}, correlation_id)
+        audit_service.log_policy_approved(case, policy_decision.allowed_actions, policy_decision.requires_quorum, correlation_id)
     elif policy_decision.status == PolicyDecisionStatus.STOPPED:
-        _emit_event(db, case.id, EventType.POLICY_STOPPED, EventActor.POLICY_ENGINE,
-                    {"rules": policy_decision.stopping_rules_triggered}, correlation_id)
+        audit_service.log_policy_stopped(case, policy_decision.stopping_rules_triggered or [], correlation_id)
     else:
-        _emit_event(db, case.id, EventType.POLICY_ESCALATED, EventActor.POLICY_ENGINE,
-                    {"reason": policy_decision.escalation_reason}, correlation_id)
-    
+        audit_service.log_policy_escalated(case, policy_decision.escalation_reason or "", correlation_id)
+
     return policy_decision
 
 
-def _run_quorum_gate(db: Session, case: Case, actions: List[str], correlation_id: str) -> QuorumGate:
+def _run_quorum_gate(db: Session, case: Case, actions: List[str], correlation_id: str, audit_service: AuditService) -> QuorumGate:
     action_str = ", ".join(actions)
 
     gate = QuorumGate(
@@ -217,8 +237,7 @@ def _run_quorum_gate(db: Session, case: Case, actions: List[str], correlation_id
     db.add(gate)
     db.commit()
 
-    _emit_event(db, case.id, EventType.QUORUM_STARTED, EventActor.QUORUM_VERIFIER,
-                {"action": action_str, "required_votes": settings.quorum_required_votes}, correlation_id)
+    audit_service.log_quorum_started(case, action_str, settings.quorum_required_votes, settings.quorum_total_verifiers, correlation_id)
 
     safe_count = 0
     unsafe_count = 0
@@ -248,8 +267,7 @@ def _run_quorum_gate(db: Session, case: Case, actions: List[str], correlation_id
         else:
             abstain_count += 1
 
-        _emit_event(db, case.id, EventType.QUORUM_VOTE_CAST, EventActor.QUORUM_VERIFIER,
-                    {"verifier_id": verifier_id, "decision": decision.value, "confidence": confidence}, correlation_id)
+        audit_service.log_quorum_vote(case, verifier_id, decision.value, confidence, reasoning, correlation_id)
 
     gate.safe_votes = safe_count
     gate.unsafe_votes = unsafe_count
@@ -265,14 +283,7 @@ def _run_quorum_gate(db: Session, case: Case, actions: List[str], correlation_id
 
     db.commit()
 
-    if gate.result == QuorumResult.APPROVED:
-        _emit_event(db, case.id, EventType.QUORUM_APPROVED, EventActor.QUORUM_VERIFIER,
-                    {"safe_votes": safe_count, "total": settings.quorum_total_verifiers}, correlation_id)
-    else:
-        _emit_event(db, case.id, EventType.QUORUM_REJECTED, EventActor.QUORUM_VERIFIER,
-                    {"reasoning": gate.final_reasoning}, correlation_id)
-        _emit_event(db, case.id, EventType.HUMAN_REVIEW_REQUESTED, EventActor.SYSTEM,
-                    {"reason": "Quorum rejected"}, correlation_id)
+    audit_service.log_quorum_result(case, gate.result.value, safe_count, settings.quorum_total_verifiers, gate.final_reasoning, correlation_id)
 
     return gate
 
@@ -306,90 +317,6 @@ def _live_quorum_verifier(case: Case, actions: List[str], verifier_id: int):
     return call_claude_quorum(case, actions, verifier_id)
 
 
-def _run_saga(db: Session, case: Case, allowed_actions: List[str], correlation_id: str) -> SagaExecution:
-    saga = SagaExecution(
-        case_id=case.id,
-        current_state=SagaState.EXECUTING,
-        total_steps=len(allowed_actions),
-        completed_steps=0,
-        is_terminal=False,
-    )
-    db.add(saga)
-    db.commit()
-
-    _emit_event(db, case.id, EventType.SAGA_STARTED, EventActor.SAGA_EXECUTOR,
-                {"actions": allowed_actions}, correlation_id)
-
-    for i, action in enumerate(allowed_actions):
-        step = SagaStep(
-            saga_execution_id=saga.id,
-            step_number=i + 1,
-            step_type=_action_to_step_type(action),
-            status=SagaStepStatus.IN_PROGRESS,
-            action_details={"action": action},
-            started_at=datetime.utcnow(),
-        )
-        db.add(step)
-        db.commit()
-
-        _emit_event(db, case.id, EventType.SAGA_STEP_STARTED, EventActor.SAGA_EXECUTOR,
-                    {"step_number": i + 1, "action": action}, correlation_id)
-
-        case.status = CaseStatus.EXECUTING
-        db.commit()
-
-        result, success = _execute_saga_step(db, case, action, correlation_id)
-
-        step.status = SagaStepStatus.COMPLETED if success else SagaStepStatus.FAILED
-        step.result_details = result
-        step.completed_at = datetime.utcnow()
-        db.commit()
-
-        if success:
-            saga.completed_steps += 1
-            _emit_event(db, case.id, EventType.SAGA_STEP_COMPLETED, EventActor.SAGA_EXECUTOR,
-                        {"step_number": i + 1, "action": action, "result": result}, correlation_id)
-        else:
-            saga.failed_steps += 1
-            step.error = result.get("error", "Step failed")
-            _emit_event(db, case.id, EventType.SAGA_STEP_FAILED, EventActor.SAGA_EXECUTOR,
-                        {"step_number": i + 1, "action": action, "error": step.error}, correlation_id)
-
-            if _should_compensate(action):
-                comp_step = SagaStep(
-                    saga_execution_id=saga.id,
-                    step_number=saga.total_steps + saga.compensation_steps + 1,
-                    step_type=SagaStepType.COMPENSATION,
-                    status=SagaStepStatus.COMPLETED,
-                    action_details={"compensation_for": action},
-                    result_details={"compensated": True},
-                    completed_at=datetime.utcnow(),
-                )
-                db.add(comp_step)
-                saga.compensation_steps += 1
-                _emit_event(db, case.id, EventType.SAGA_COMPENSATION, EventActor.SAGA_EXECUTOR,
-                            {"compensated_action": action}, correlation_id)
-            break
-
-    if saga.failed_steps == 0 and saga.completed_steps == saga.total_steps:
-        saga.current_state = SagaState.COMPLETED
-        saga.is_terminal = True
-        saga.completed_at = datetime.utcnow()
-        _emit_event(db, case.id, EventType.SAGA_COMPLETED, EventActor.SAGA_EXECUTOR, {}, correlation_id)
-        _create_outcome(db, case, OutcomeStatus.RECOVERED, case.amount, correlation_id)
-    elif saga.failed_steps > 0:
-        saga.current_state = SagaState.STOPPED
-        saga.is_terminal = True
-        saga.terminal_reason = "Step failed"
-        saga.completed_at = datetime.utcnow()
-        _emit_event(db, case.id, EventType.SAGA_STOPPED, EventActor.SAGA_EXECUTOR,
-                    {"reason": "Step failed"}, correlation_id)
-        _create_outcome(db, case, OutcomeStatus.FAILED, 0.0, correlation_id)
-
-    db.commit()
-    return saga
-
-
 def _action_to_step_type(action: str) -> SagaStepType:
     mapping = {
         "retry_payment": SagaStepType.RETRY_PAYMENT,
@@ -406,20 +333,7 @@ def _action_to_step_type(action: str) -> SagaStepType:
     return mapping.get(action, SagaStepType.STOP_RECOVERY)
 
 
-def _execute_saga_step(db: Session, case: Case, action: str, correlation_id: str) -> tuple[dict, bool]:
-    from backend.app.simulation.outcome_engine import simulate_action
-
-    result = simulate_action(case, action)
-    return result, result.get("success", False)
-
-
-def _should_compensate(action: str) -> bool:
-    return action in ["retry_payment", "retry_with_delay", "contact_customer", "send_reminder"]
-
-
-def _create_outcome(db: Session, case: Case, status: OutcomeStatus, recovered_amount: float, correlation_id: str):
-    from backend.app.simulation.outcome_engine import simulate_final_outcome
-
+def _create_outcome(db: Session, case: Case, status: OutcomeStatus, recovered_amount: float, correlation_id: str, audit_service: AuditService):
     if recovered_amount > 0:
         outcome = Outcome(
             case_id=case.id,
@@ -435,28 +349,12 @@ def _create_outcome(db: Session, case: Case, status: OutcomeStatus, recovered_am
     db.add(outcome)
     db.commit()
 
-    _emit_event(db, case.id, EventType.OUTCOME_SIMULATED, EventActor.SIMULATION_ENGINE,
-                {"status": status.value, "recovered_amount": recovered_amount}, correlation_id)
+    audit_service.log_outcome_simulated(case, status.value, recovered_amount, correlation_id)
 
     if status == OutcomeStatus.RECOVERED:
-        _emit_event(db, case.id, EventType.RECOVERY_SUCCEEDED, EventActor.SIMULATION_ENGINE,
-                    {"amount": recovered_amount}, correlation_id)
+        audit_service.log_recovery_succeeded(case, recovered_amount, correlation_id)
     elif status in [OutcomeStatus.FAILED, OutcomeStatus.STOPPED]:
-        _emit_event(db, case.id, EventType.RECOVERY_FAILED, EventActor.SIMULATION_ENGINE,
-                    {"reason": status.value}, correlation_id)
-
-
-def _emit_event(db: Session, case_id: str, event_type: EventType, actor: EventActor,
-                payload: dict = None, correlation_id: str = None):
-    event = Event(
-        case_id=case_id,
-        event_type=event_type,
-        actor=actor,
-        payload=payload,
-        correlation_id=correlation_id,
-    )
-    db.add(event)
-    db.commit()
+        audit_service.log_recovery_failed(case, status.value, correlation_id)
 
 
 def get_batch_status(run_id: str) -> Optional[Dict[str, Any]]:

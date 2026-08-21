@@ -137,3 +137,43 @@ Phase 2 - Deterministic Policy Engine: Implement transparent policy registry map
 
 ### Next Phase
 Phase 3 - Quorum Gate: Implement 2-of-3 independent verifier voting for high-risk actions.
+
+## Phase 3 - Saga Execution & Event Sourcing
+**Status**: Completed
+**Date**: 2025-08-21
+
+### Implemented
+- Saga module (`backend/app/saga/`) with explicit state machine:
+  - **states.py**: SagaState enum (17 states per spec), SagaStepType, SagaStepStatus, valid transitions map, `can_transition()` and `validate_transition()` functions
+  - **transitions.py**: SagaTransition, SagaTransitionLog, SagaStateMachine with full transition history
+  - **compensation.py**: CompensationAction, CompensationRegistry, CompensationExecutor with default compensations for retry, alternative method, contact, reminder
+  - **executor.py**: SagaExecutor for step execution, state transitions, event emission, compensation handling
+  - **state_machine.py**: SagaOrchestrator tying all components together
+- Events module (`backend/app/events/`) for event sourcing:
+  - **event_types.py**: EventType, EventActor enums with 47 event types and descriptions
+  - **event_store.py**: EventStore for append-only event persistence and querying
+  - **audit_service.py**: AuditService with typed logging methods for every pipeline stage
+- Batch runner refactored to use new modules:
+  - Uses SagaOrchestrator for explicit state machine execution
+  - Uses AuditService for structured event logging with correlation IDs
+  - Proper compensation on step failures
+  - Explicit state transition validation prevents invalid transitions
+- Extended Event model with new event types: BATCH_STARTED, BATCH_COMPLETED, CASE_PROCESSING_STARTED, CASE_PROCESSING_COMPLETED, CASE_PROCESSING_FAILED
+- Extended EventActor with BATCH_RUNNER
+
+### Tests Run
+- Saga imports and state machine validation: ✓
+- Events module imports: ✓
+- Batch runner with new modules: ✓
+- Full batch run (50 cases): ✓
+- Health endpoint: ✓
+- Cases endpoint: ✓
+- Dashboard overview: ✓
+- Metrics summary: ✓
+- Audit trail reconstruction: ✓ (3 events for NEEDS_REVIEW case)
+- No undefined states - all transitions validated
+- Single failed case doesn't crash batch (errors caught and logged)
+- Complete append-only audit trail with correlation IDs
+
+### Next Phase
+Phase 4 - Quorum Gate: Implement 2-of-3 independent verifier voting for high-risk actions with separate quorum/ folder modules.

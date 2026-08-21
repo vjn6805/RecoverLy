@@ -40,6 +40,11 @@ class EventType(str, enum.Enum):
     HUMAN_REVIEW_REQUESTED = "human_review_requested"
     HUMAN_REVIEW_RESOLVED = "human_review_resolved"
     ERROR_OCCURRED = "error_occurred"
+    BATCH_STARTED = "batch_started"
+    BATCH_COMPLETED = "batch_completed"
+    CASE_PROCESSING_STARTED = "case_processing_started"
+    CASE_PROCESSING_COMPLETED = "case_processing_completed"
+    CASE_PROCESSING_FAILED = "case_processing_failed"
 
 
 class EventActor(str, enum.Enum):
@@ -53,6 +58,7 @@ class EventActor(str, enum.Enum):
     SAGA_EXECUTOR = "saga_executor"
     SIMULATION_ENGINE = "simulation_engine"
     HUMAN_OPERATOR = "human_operator"
+    BATCH_RUNNER = "batch_runner"
 
 
 class Event(Base):
