@@ -1,4 +1,5 @@
 import uuid
+import asyncio
 from datetime import datetime
 from typing import Optional, List, Dict, Any
 from sqlalchemy.orm import Session
@@ -18,6 +19,8 @@ from backend.app.utils.ids import (
 )
 from backend.app.utils.logging import get_logger, set_correlation_id, set_case_id, clear_context
 from backend.app.config import settings
+from backend.app.orchestration.blackboard import run_blackboard_diagnosis
+from backend.app.orchestration.controller import run_controller
 
 logger = get_logger(__name__)
 
@@ -97,8 +100,8 @@ def _process_case(db: Session, case: Case, correlation_id: str) -> None:
     case.status = CaseStatus.DIAGNOSING
     db.commit()
 
-    agent_analyses = _run_blackboard_diagnosis(db, case, correlation_id)
-    diagnosis = _run_controller(db, case, agent_analyses, correlation_id)
+    agent_analyses = asyncio.run(run_blackboard_diagnosis(case, db, correlation_id))
+    diagnosis = run_controller(db, case, agent_analyses)
 
     if diagnosis.convergence_status in [ConvergenceStatus.DISAGREED, ConvergenceStatus.INSUFFICIENT_CONFIDENCE, ConvergenceStatus.AGENT_ERROR]:
         case.status = CaseStatus.NEEDS_REVIEW
@@ -167,155 +170,6 @@ def _process_case(db: Session, case: Case, correlation_id: str) -> None:
         elif saga_execution.current_state == SagaState.FAILED:
             case.status = CaseStatus.FAILED
         db.commit()
-
-
-def _run_blackboard_diagnosis(db: Session, case: Case, correlation_id: str) -> List[AgentAnalysis]:
-    analyses = []
-
-    for agent_type in [AgentType.BANK_NETWORK, AgentType.CUSTOMER_BEHAVIOR, AgentType.UX_FUNNEL]:
-        analysis = _call_specialist_agent(db, case, agent_type, correlation_id)
-        analyses.append(analysis)
-
-    return analyses
-
-
-def _call_specialist_agent(db: Session, case: Case, agent_type: AgentType, correlation_id: str) -> AgentAnalysis:
-    import time
-    start_time = time.time()
-
-    if settings.ai_mode == "mock":
-        hypothesis, confidence, reasoning, evidence = _mock_agent_response(case, agent_type)
-        error = None
-    else:
-        hypothesis, confidence, reasoning, evidence, error = _live_agent_response(case, agent_type)
-
-    processing_time = int((time.time() - start_time) * 1000)
-
-    analysis = AgentAnalysis(
-        case_id=case.id,
-        agent_type=agent_type,
-        hypothesis=hypothesis,
-        confidence=confidence,
-        reasoning=reasoning,
-        evidence_summary=evidence,
-        processing_time_ms=processing_time,
-        error=error,
-    )
-    db.add(analysis)
-    db.commit()
-
-    _emit_event(db, case.id, EventType.AGENT_ANALYSIS_COMPLETED, _agent_to_actor(agent_type),
-                {"hypothesis": hypothesis, "confidence": confidence}, correlation_id)
-
-    return analysis
-
-
-def _mock_agent_response(case: Case, agent_type: AgentType):
-    failure_code = case.failure_code.value
-    risk_attrs = case.synthetic_risk_attributes or {}
-    payment_history = case.customer_payment_history or {}
-
-    if agent_type == AgentType.BANK_NETWORK:
-        if failure_code in ["insufficient_funds", "do_not_honor", "limit_exceeded"]:
-            return "insufficient_funds", 0.85, "Bank signals indicate insufficient funds", {"failure_code": failure_code}
-        elif failure_code in ["issuer_down", "network_timeout", "processing_error"]:
-            return "issuer_down", 0.9, "Issuer/network issues detected", {"failure_code": failure_code}
-        elif failure_code in ["risk_block", "fraud_suspected"]:
-            return "risk_block", 0.8, "Risk system blocked transaction", {"velocity": risk_attrs.get("velocity_check")}
-        elif failure_code in ["card_expired", "invalid_card"]:
-            return failure_code, 0.95, "Card validation failed", {"failure_code": failure_code}
-        else:
-            return "unknown", 0.4, "Unclear bank signal", {"failure_code": failure_code}
-
-    elif agent_type == AgentType.CUSTOMER_BEHAVIOR:
-        if failure_code == "user_abandoned" or case.case_type.value == "checkout_abandonment":
-            return "user_abandoned", 0.9, "Customer abandoned checkout", {"step": case.checkout_step_where_it_failed}
-        elif failure_code in ["insufficient_funds", "do_not_honor"]:
-            late_payments = payment_history.get("late_payments", 0)
-            if late_payments > 3:
-                return "insufficient_funds", 0.8, "Customer has history of late payments", {"late_payments": late_payments}
-            return "insufficient_funds", 0.7, "Likely temporary insufficient funds", {"late_payments": late_payments}
-        elif failure_code in ["risk_block", "fraud_suspected"]:
-            return "risk_block", 0.75, "Customer behavior flags risk", {"risk_attrs": risk_attrs}
-        else:
-            return "unknown", 0.35, "Insufficient behavioral signals", {}
-
-    elif agent_type == AgentType.UX_FUNNEL:
-        if case.case_type.value == "checkout_abandonment" or failure_code == "user_abandoned":
-            step = case.checkout_step_where_it_failed or "unknown"
-            return "user_abandoned", 0.88, f"Abandonment at {step}", {"checkout_step": step}
-        elif failure_code in ["processing_error", "network_timeout"]:
-            return "processing_error", 0.7, "UX friction detected during payment", {"failure_code": failure_code}
-        else:
-            return "unknown", 0.3, "No UX signals", {}
-
-    return "unknown", 0.2, "No match", {}
-
-
-def _live_agent_response(case: Case, agent_type: AgentType):
-    from backend.app.agents.client import call_claude_agent
-    return call_claude_agent(case, agent_type)
-
-
-def _agent_to_actor(agent_type: AgentType) -> EventActor:
-    mapping = {
-        AgentType.BANK_NETWORK: EventActor.BANK_NETWORK_AGENT,
-        AgentType.CUSTOMER_BEHAVIOR: EventActor.CUSTOMER_BEHAVIOR_AGENT,
-        AgentType.UX_FUNNEL: EventActor.UX_FUNNEL_AGENT,
-    }
-    return mapping.get(agent_type, EventActor.SYSTEM)
-
-
-def _run_controller(db: Session, case: Case, analyses: List[AgentAnalysis], correlation_id: str):
-    hypotheses = [a.hypothesis for a in analyses]
-    confidences = [a.confidence for a in analyses]
-
-    unique_hypotheses = list(set(hypotheses))
-    if len(unique_hypotheses) == 1:
-        final_hypothesis = unique_hypotheses[0]
-        avg_confidence = sum(confidences) / len(confidences)
-        convergence = ConvergenceStatus.AGREED
-        agreeing = [a.agent_type.value for a in analyses]
-        disagreeing = []
-        reasoning = f"All three agents agreed on {final_hypothesis}"
-    else:
-        hypothesis_counts = {}
-        for h in hypotheses:
-            hypothesis_counts[h] = hypothesis_counts.get(h, 0) + 1
-
-        max_count = max(hypothesis_counts.values())
-        top_hypotheses = [h for h, c in hypothesis_counts.items() if c == max_count]
-
-        if max_count >= 2:
-            final_hypothesis = top_hypotheses[0]
-            avg_confidence = sum(a.confidence for a in analyses if a.hypothesis == final_hypothesis) / max_count
-            convergence = ConvergenceStatus.PARTIAL_AGREEMENT
-            agreeing = [a.agent_type.value for a in analyses if a.hypothesis == final_hypothesis]
-            disagreeing = [a.agent_type.value for a in analyses if a.hypothesis != final_hypothesis]
-            reasoning = f"Partial agreement: {max_count}/3 agents chose {final_hypothesis}"
-        else:
-            final_hypothesis = "needs_review"
-            avg_confidence = sum(confidences) / len(confidences)
-            convergence = ConvergenceStatus.DISAGREED
-            agreeing = []
-            disagreeing = [a.agent_type.value for a in analyses]
-            reasoning = f"Three-way disagreement: {', '.join(hypotheses)}"
-
-    diagnosis = Diagnosis(
-        case_id=case.id,
-        category=DiagnosisCategory(final_hypothesis) if final_hypothesis != "needs_review" else DiagnosisCategory.NEEDS_REVIEW,
-        confidence=avg_confidence,
-        convergence_status=convergence,
-        agreeing_agents=agreeing,
-        disagreeing_agents=disagreeing,
-        controller_reasoning=reasoning,
-        requires_quorum=final_hypothesis in ["risk_block", "fraud_suspected", "do_not_honor"],
-        escalated_to_human=convergence in [ConvergenceStatus.DISAGREED, ConvergenceStatus.INSUFFICIENT_CONFIDENCE],
-    )
-    db.add(diagnosis)
-    db.commit()
-
-    return diagnosis
 
 
 def _run_policy_engine(db: Session, case: Case, diagnosis: Diagnosis, correlation_id: str) -> PolicyDecision:

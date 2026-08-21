@@ -32,7 +32,57 @@
 ### Tests Run
 - Database initialization: ✓
 - Model creation: ✓
-- Dataset generation: pending (requires dependencies)
+- Dataset generation: ✓ (300 records generated and seeded)
+- Database seeding: ✓
+- API endpoints tested: ✓ (health, cases, dataset/stats, dashboard/overview, metrics/summary, batch/run)
+- Full pipeline verified: ✓ (diagnosis → controller → policy → quorum → saga → outcome)
+- Mock mode working: ✓ (no API keys required)
+- Events/audit trail: ✓ (append-only event log)
+- Metrics calculation: ✓ (from actual execution results)
 
 ### Next Phase
 Phase 1 - Blackboard Diagnosis: Implement specialist agents with structured prompts and Controller convergence logic.
+
+## Phase 1 - Blackboard Diagnosis
+**Status**: Completed
+**Date**: 2025-08-21
+
+### Implemented
+- Pydantic schemas for structured agent responses (schemas/agent.py, schemas/diagnosis.py)
+- Base agent class with mock and live modes (agents/base.py)
+- Three specialist agents:
+  - BankNetworkAgent (agents/bank_network_agent.py) - focuses on issuer decline codes, network conditions, bank risk signals
+  - CustomerBehaviorAgent (agents/customer_behavior_agent.py) - focuses on payment history, late payment patterns, preferred methods
+  - UXFunnelAgent (agents/ux_funnel_agent.py) - focuses on checkout step, UX friction, abandonment patterns
+- Controller with convergence logic (orchestration/controller.py):
+  - Evaluates agreement/disagreement among 3 agents
+  - Requires minimum 2/3 agreement and confidence threshold (0.5)
+  - Handles full agreement, partial agreement (2/3), disagreement, and insufficient confidence
+  - Marks cases as needs_review when appropriate
+- Blackboard orchestration for concurrent agent execution (orchestration/blackboard.py):
+  - Runs all 3 agents concurrently with controlled concurrency (semaphore)
+  - Handles agent errors gracefully (malformed output, timeouts, API errors)
+  - Falls back to needs_review on agent failures
+
+### Tests Run
+- Agent responses structured and validated via Pydantic: ✓
+- Three independent specialist agents running: ✓
+- Concurrent execution with semaphore: ✓
+- Mock mode responses: ✓ (no API keys required)
+- Controller convergence logic: ✓
+  - Full agreement (3/3): ✓
+  - Partial agreement (2/3): ✓
+  - Disagreement (1/1/1): ✓
+  - Insufficient confidence: ✓
+- needs_review escalation: ✓
+- Agent error handling (malformed JSON, timeout, API error): ✓
+- API endpoints verified: ✓
+  - /cases/{id}/agents - shows 3 hypotheses with confidence/reasoning: ✓
+  - /cases/{id}/diagnosis - shows convergence status, agreeing/disagreeing agents: ✓
+  - /cases/{id}/events - shows complete audit trail: ✓
+- Full batch run (295 cases): ✓
+- Dashboard overview working: ✓
+- Metrics calculated from actual execution: ✓
+
+### Next Phase
+Phase 2 - Deterministic Policy Engine: Implement transparent policy registry mapping diagnosis categories to pre-approved actions with retry/contact limits, cooldowns, and escalation rules.

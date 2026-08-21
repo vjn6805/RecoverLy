@@ -153,13 +153,14 @@ async def get_human_review_queue(
 
 
 def _event_summary(event: Event) -> str:
+    payload = event.payload or {}
     summaries = {
-        "case_created": f"Case created",
-        "case_ingested": f"Case ingested for processing",
+        "case_created": "Case created",
+        "case_ingested": "Case ingested for processing",
         "diagnosis_started": "Blackboard diagnosis started",
-        "agent_analysis_completed": f"Agent analysis completed",
-        "agent_analysis_failed": f"Agent analysis failed",
-        "diagnosis_committed": f"Diagnosis committed: {event.payload.get('category', 'unknown')}",
+        "agent_analysis_completed": "Agent analysis completed",
+        "agent_analysis_failed": "Agent analysis failed",
+        "diagnosis_committed": f"Diagnosis committed: {payload.get('category', 'unknown')}",
         "diagnosis_needs_review": "Case needs human review",
         "policy_evaluated": "Policy evaluated",
         "policy_approved": "Policy approved actions",
@@ -172,19 +173,19 @@ def _event_summary(event: Event) -> str:
         "quorum_rejected": "Quorum rejected action",
         "quorum_escalated": "Quorum escalated to human",
         "saga_started": "Saga execution started",
-        "saga_state_changed": f"State changed to {event.payload.get('new_state', 'unknown')}",
-        "saga_step_started": f"Step started: {event.payload.get('step_type', 'unknown')}",
-        "saga_step_completed": f"Step completed: {event.payload.get('step_type', 'unknown')}",
-        "saga_step_failed": f"Step failed: {event.payload.get('step_type', 'unknown')}",
+        "saga_state_changed": f"State changed to {payload.get('new_state', 'unknown')}",
+        "saga_step_started": f"Step started: {payload.get('step_type', 'unknown')}",
+        "saga_step_completed": f"Step completed: {payload.get('step_type', 'unknown')}",
+        "saga_step_failed": f"Step failed: {payload.get('step_type', 'unknown')}",
         "saga_compensation": "Compensation action executed",
         "saga_completed": "Saga completed successfully",
         "saga_stopped": "Saga stopped",
         "saga_escalated": "Saga escalated to human",
         "outcome_simulated": "Outcome simulated",
-        "recovery_succeeded": f"Recovery succeeded: ₹{event.payload.get('amount', 0)}",
+        "recovery_succeeded": f"Recovery succeeded: ₹{payload.get('amount', 0)}",
         "recovery_failed": "Recovery failed",
         "human_review_requested": "Human review requested",
         "human_review_resolved": "Human review resolved",
-        "error_occurred": f"Error: {event.payload.get('error', 'unknown')}",
+        "error_occurred": f"Error: {payload.get('error', 'unknown')}",
     }
     return summaries.get(event.event_type.value, "Event recorded")
