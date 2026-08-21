@@ -1,5 +1,4 @@
 import uuid
-import asyncio
 from datetime import datetime
 from typing import Optional, List, Dict, Any
 from sqlalchemy.orm import Session
@@ -19,8 +18,9 @@ from backend.app.utils.ids import (
 )
 from backend.app.utils.logging import get_logger, set_correlation_id, set_case_id, clear_context
 from backend.app.config import settings
-from backend.app.orchestration.blackboard import run_blackboard_diagnosis
+from backend.app.orchestration.blackboard import run_blackboard_diagnosis_sync
 from backend.app.orchestration.controller import run_controller
+from backend.app.policies.evaluator import evaluate_policy, create_policy_decision
 
 logger = get_logger(__name__)
 
@@ -68,6 +68,13 @@ def run_batch_recovery(run_id: str, case_ids: Optional[List[str]] = None, limit:
                 _process_case(db, case, correlation_id)
                 _batch_status[run_id]["processed_cases"] += 1
 
+                # Refresh case to avoid expired object issues
+                try:
+                    db.refresh(case)
+                except Exception:
+                    # Re-query the case if refresh fails
+                    case = db.query(Case).filter(Case.id == case.id).first()
+                
                 outcome = db.query(Outcome).filter(Outcome.case_id == case.id).first()
                 if outcome and outcome.recovered_amount > 0:
                     _batch_status[run_id]["succeeded_cases"] += 1
@@ -100,7 +107,8 @@ def _process_case(db: Session, case: Case, correlation_id: str) -> None:
     case.status = CaseStatus.DIAGNOSING
     db.commit()
 
-    agent_analyses = asyncio.run(run_blackboard_diagnosis(case, db, correlation_id))
+    # Run agents sequentially to avoid async/session issues
+    agent_analyses = run_blackboard_diagnosis_sync(case, db, correlation_id)
     diagnosis = run_controller(db, case, agent_analyses)
 
     if diagnosis.convergence_status in [ConvergenceStatus.DISAGREED, ConvergenceStatus.INSUFFICIENT_CONFIDENCE, ConvergenceStatus.AGENT_ERROR]:
@@ -173,151 +181,23 @@ def _process_case(db: Session, case: Case, correlation_id: str) -> None:
 
 
 def _run_policy_engine(db: Session, case: Case, diagnosis: Diagnosis, correlation_id: str) -> PolicyDecision:
-    category = diagnosis.category.value
-    amount = case.amount
-
-    policy_map = {
-        "insufficient_funds": {
-            "actions": [PolicyActionType.RETRY_WITH_DELAY, PolicyActionType.OFFER_ALTERNATIVE_METHOD],
-            "max_retries": 3,
-            "max_contacts": 2,
-            "cooldown_hours": 72,
-            "requires_quorum": amount > 10000,
-        },
-        "issuer_down": {
-            "actions": [PolicyActionType.RETRY_PAYMENT],
-            "max_retries": 2,
-            "max_contacts": 0,
-            "cooldown_hours": 2,
-            "requires_quorum": False,
-        },
-        "risk_block": {
-            "actions": [PolicyActionType.ESCALATE_TO_HUMAN],
-            "max_retries": 0,
-            "max_contacts": 0,
-            "cooldown_hours": 0,
-            "requires_quorum": True,
-        },
-        "user_abandoned": {
-            "actions": [PolicyActionType.SEND_REMINDER],
-            "max_retries": 0,
-            "max_contacts": 2,
-            "cooldown_hours": 24,
-            "requires_quorum": amount > 5000,
-        },
-        "card_expired": {
-            "actions": [PolicyActionType.OFFER_ALTERNATIVE_METHOD, PolicyActionType.SEND_REMINDER],
-            "max_retries": 1,
-            "max_contacts": 1,
-            "cooldown_hours": 24,
-            "requires_quorum": False,
-        },
-        "invalid_card": {
-            "actions": [PolicyActionType.OFFER_ALTERNATIVE_METHOD, PolicyActionType.SEND_REMINDER],
-            "max_retries": 1,
-            "max_contacts": 1,
-            "cooldown_hours": 24,
-            "requires_quorum": False,
-        },
-        "do_not_honor": {
-            "actions": [PolicyActionType.OFFER_ALTERNATIVE_METHOD, PolicyActionType.ESCALATE_TO_HUMAN],
-            "max_retries": 0,
-            "max_contacts": 1,
-            "cooldown_hours": 48,
-            "requires_quorum": True,
-        },
-        "processing_error": {
-            "actions": [PolicyActionType.RETRY_PAYMENT],
-            "max_retries": 2,
-            "max_contacts": 0,
-            "cooldown_hours": 1,
-            "requires_quorum": False,
-        },
-        "network_timeout": {
-            "actions": [PolicyActionType.RETRY_PAYMENT],
-            "max_retries": 2,
-            "max_contacts": 0,
-            "cooldown_hours": 1,
-            "requires_quorum": False,
-        },
-        "fraud_suspected": {
-            "actions": [PolicyActionType.ESCALATE_TO_HUMAN],
-            "max_retries": 0,
-            "max_contacts": 0,
-            "cooldown_hours": 0,
-            "requires_quorum": True,
-        },
-        "limit_exceeded": {
-            "actions": [PolicyActionType.OFFER_ALTERNATIVE_METHOD, PolicyActionType.SEND_REMINDER],
-            "max_retries": 1,
-            "max_contacts": 1,
-            "cooldown_hours": 24,
-            "requires_quorum": amount > 10000,
-        },
-        "unknown": {
-            "actions": [PolicyActionType.ESCALATE_TO_HUMAN],
-            "max_retries": 0,
-            "max_contacts": 0,
-            "cooldown_hours": 0,
-            "requires_quorum": False,
-        },
-    }
-
-    policy = policy_map.get(category, policy_map["unknown"])
-
-    stopping_rules = []
-    if case.retry_count_so_far >= policy["max_retries"]:
-        stopping_rules.append(f"Max retries ({policy['max_retries']}) exceeded")
-
-    payment_history = case.customer_payment_history or {}
-    if payment_history.get("do_not_contact", False) and policy["max_contacts"] > 0:
-        stopping_rules.append("Customer opted out of contact")
-
-    if category == "risk_block" and case.retry_count_so_far > 0:
-        stopping_rules.append("Risk-blocked cases cannot be retried")
-
-    if stopping_rules:
-        policy_decision = PolicyDecision(
-            case_id=case.id,
-            diagnosis_category=category,
-            status=PolicyDecisionStatus.STOPPED,
-            allowed_actions=[],
-            blocked_actions=[a.value for a in policy["actions"]],
-            stopping_rules_triggered=stopping_rules,
-            requires_quorum=False,
-            escalation_reason="; ".join(stopping_rules),
-        )
-    else:
-        policy_decision = PolicyDecision(
-            case_id=case.id,
-            diagnosis_category=category,
-            status=PolicyDecisionStatus.APPROVED,
-            allowed_actions=[a.value for a in policy["actions"]],
-            blocked_actions=[],
-            stopping_rules_triggered=[],
-            requires_quorum=policy["requires_quorum"],
-            max_retries=policy["max_retries"],
-            max_contacts=policy["max_contacts"],
-            cooldown_hours=policy["cooldown_hours"],
-            amount_threshold=str(amount) if policy["requires_quorum"] else None,
-        )
-
-    db.add(policy_decision)
-    db.commit()
-
+    evaluation = evaluate_policy(db, case, diagnosis.category)
+    
     _emit_event(db, case.id, EventType.POLICY_EVALUATED, EventActor.POLICY_ENGINE,
-                {"category": category, "actions": [a.value for a in policy["actions"]]}, correlation_id)
-
+                {"category": diagnosis.category.value, "actions": [a.value for a in evaluation.allowed_actions]}, correlation_id)
+    
+    policy_decision = create_policy_decision(db, case, diagnosis.category, evaluation)
+    
     if policy_decision.status == PolicyDecisionStatus.APPROVED:
         _emit_event(db, case.id, EventType.POLICY_APPROVED, EventActor.POLICY_ENGINE,
                     {"actions": policy_decision.allowed_actions}, correlation_id)
     elif policy_decision.status == PolicyDecisionStatus.STOPPED:
         _emit_event(db, case.id, EventType.POLICY_STOPPED, EventActor.POLICY_ENGINE,
-                    {"rules": stopping_rules}, correlation_id)
+                    {"rules": policy_decision.stopping_rules_triggered}, correlation_id)
     else:
         _emit_event(db, case.id, EventType.POLICY_ESCALATED, EventActor.POLICY_ENGINE,
                     {"reason": policy_decision.escalation_reason}, correlation_id)
-
+    
     return policy_decision
 
 

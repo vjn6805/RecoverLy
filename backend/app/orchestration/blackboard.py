@@ -1,4 +1,3 @@
-import asyncio
 from typing import List
 from sqlalchemy.orm import Session
 
@@ -18,39 +17,38 @@ class Blackboard:
             AgentType.UX_FUNNEL,
         ]
 
-    async def run_diagnosis(self, case: Case, db: Session, correlation_id: str = None) -> List[AgentAnalysis]:
-        semaphore = asyncio.Semaphore(self.max_concurrency)
-
-        async def run_agent(agent_type: AgentType) -> AgentAnalysis:
-            async with semaphore:
-                agent = get_agent(agent_type)
-                return await agent.analyze_async(case, db, correlation_id)
-
-        tasks = [run_agent(at) for at in self.agent_types]
-        analyses = await asyncio.gather(*tasks, return_exceptions=True)
-
+    def run_diagnosis_sync(self, case: Case, db: Session, correlation_id: str = None) -> List[AgentAnalysis]:
+        """Synchronous version for use in non-async contexts."""
         results = []
-        for i, result in enumerate(analyses):
-            if isinstance(result, Exception):
-                logger.error(f"Agent {self.agent_types[i].value} failed", extra={"error": str(result)})
+
+        for agent_type in self.agent_types:
+            try:
+                agent = get_agent(agent_type)
+                # Agent returns analysis without committing (db=None)
+                analysis = agent.analyze(case, None, correlation_id)
+                results.append(analysis)
+            except Exception as e:
+                logger.error(f"Agent {agent_type.value} failed", extra={"error": str(e)})
                 analysis = AgentAnalysis(
                     case_id=case.id,
-                    agent_type=self.agent_types[i],
+                    agent_type=agent_type,
                     hypothesis="unknown",
                     confidence=0.0,
-                    reasoning=f"Agent execution failed: {result}",
+                    reasoning=f"Agent execution failed: {e}",
                     evidence_summary={},
-                    error=str(result),
+                    error=str(e),
                 )
-                db.add(analysis)
                 results.append(analysis)
-            else:
-                results.append(result)
 
+        # Now persist all analyses in a single transaction
+        for analysis in results:
+            db.add(analysis)
         db.commit()
+
         return results
 
 
-async def run_blackboard_diagnosis(case: Case, db: Session, correlation_id: str = None) -> List[AgentAnalysis]:
+def run_blackboard_diagnosis_sync(case: Case, db: Session, correlation_id: str = None) -> List[AgentAnalysis]:
+    """Synchronous wrapper for blackboard diagnosis."""
     blackboard = Blackboard()
-    return await blackboard.run_diagnosis(case, db, correlation_id)
+    return blackboard.run_diagnosis_sync(case, db, correlation_id)

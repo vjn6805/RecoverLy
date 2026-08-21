@@ -86,3 +86,54 @@ Phase 1 - Blackboard Diagnosis: Implement specialist agents with structured prom
 
 ### Next Phase
 Phase 2 - Deterministic Policy Engine: Implement transparent policy registry mapping diagnosis categories to pre-approved actions with retry/contact limits, cooldowns, and escalation rules.
+
+## Phase 2 - Deterministic Policy Engine
+**Status**: Completed
+**Date**: 2025-08-21
+
+### Implemented
+- Pydantic schemas for policy rules and evaluations (schemas/policy.py)
+- Policy registry with 14 diagnosis category mappings (policies/rules.py):
+  - INSUFFICIENT_FUNDS: retry_with_delay, offer_alternative_method (max 3 retries, 2 contacts, 72h cooldown)
+  - ISSUER_DOWN: retry_payment (max 2 retries, 0 contacts, 2h cooldown)
+  - RISK_BLOCK: escalate_to_human only (0 retries, 0 contacts, requires quorum)
+  - USER_ABANDONED: send_reminder, send_nudge (0 retries, 2 contacts, 24h cooldown)
+  - OVERDUE_RECEIVABLE: send_reminder, send_nudge, start_promise_to_pay, offer_alternative_method
+  - CARD_EXPIRED/INVALID_CARD: offer_alternative_method, send_reminder
+  - DO_NOT_HONOR: offer_alternative_method, escalate_to_human (requires quorum)
+  - PROCESSING_ERROR/NETWORK_TIMEOUT: retry_payment
+  - FRAUD_SUSPECTED: escalate_to_human only (requires quorum)
+  - LIMIT_EXCEEDED: offer_alternative_method, send_reminder
+  - INVALID_MERCHANT/CURRENCY_MISMATCH/UNKNOWN/NEEDS_REVIEW: escalate_to_human
+- Stopping rules engine (policies/stopping_rules.py):
+  - MaxRetriesExceededRule
+  - DoNotContactRule
+  - RiskBlockRetryRule
+  - AmountThresholdQuorumRule
+  - ContactLimitRule
+  - CooldownWindowRule
+- Policy evaluator with deterministic enforcement (policies/evaluator.py):
+  - Evaluates all stopping rules
+  - Returns APPROVED/STOPPED/ESCALATED status
+  - Determines quorum requirements based on amount thresholds
+  - Creates immutable PolicyDecision record
+- Integration with batch runner (orchestration/batch_runner.py)
+
+### Tests Run
+- Policy registry covers all 14 diagnosis categories: ✓
+- Stopping rules correctly trigger: ✓
+  - Max retries exceeded: ✓
+  - Do-not-contact: ✓
+  - Risk-block retry prevention: ✓
+  - Amount threshold quorum: ✓
+- Policy evaluator returns correct status: ✓
+  - APPROVED when no stopping rules: ✓
+  - STOPPED when stopping rules triggered: ✓
+  - ESCALATED when requires human: ✓
+- Quorum requirements correctly evaluated: ✓
+- Batch run processes full pipeline: ✓
+- API endpoints working: ✓
+- Metrics calculated from actual execution: ✓
+
+### Next Phase
+Phase 3 - Quorum Gate: Implement 2-of-3 independent verifier voting for high-risk actions.

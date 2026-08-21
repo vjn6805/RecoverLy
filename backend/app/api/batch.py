@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException, BackgroundTasks
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from typing import Optional, List
 from datetime import datetime
@@ -38,15 +38,18 @@ class BatchStatusResponse(BaseModel):
 
 
 @router.post("/batch/run", response_model=RunBatchResponse)
-async def run_batch(request: RunBatchRequest, background_tasks: BackgroundTasks):
+async def run_batch(request: RunBatchRequest):
     run_id = request.run_id or str(uuid.uuid4())
     try:
-        background_tasks.add_task(run_batch_recovery, run_id, request.case_ids, request.limit)
+        # Run synchronously to avoid session conflicts with background tasks
+        run_batch_recovery(run_id, request.case_ids, request.limit)
+        status = get_batch_status(run_id)
+        cases_queued = status.get("total_cases", 0) if status else 0
         return RunBatchResponse(
             success=True,
             run_id=run_id,
-            message="Batch recovery started",
-            cases_queued=request.limit or 0,
+            message="Batch recovery completed",
+            cases_queued=cases_queued,
         )
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))

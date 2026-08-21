@@ -45,10 +45,8 @@ class BaseAgent(ABC):
             error=error,
         )
 
-        if db:
-            db.add(analysis)
-            db.commit()
-            db.refresh(analysis)
+        # Don't commit here - let the caller handle persistence
+        # This avoids issues with concurrent async execution sharing the same session
 
         return analysis
 
