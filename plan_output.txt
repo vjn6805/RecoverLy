@@ -1,0 +1,491 @@
+RECOVERLY
+Phase-Wise Implementation Master Plan
+A diagnosis-first AI payment recovery system
+Implementation handoff for Amazon Q / AI coding agents
+1. Project Objective
+Recoverly is an AI-powered payment-recovery agent that diagnoses why a payment failed before deciding whether and how to recover it. It must never blindly retry payments. It should diagnose the failure, compare independent AI opinions, apply deterministic safety policies, use quorum approval for risky actions, execute recovery through a Saga/state machine, simulate outcomes, and preserve a complete append-only audit trail.
+The implementation must be built from the existing empty/root project folder. The implementation agent must build the working system rather than merely describe or scaffold it.
+2. Non-Negotiable Architecture
+AI is used for specialist diagnosis, quorum verification, and human-readable communication generation.
+Deterministic code controls policy mapping, retry/contact limits, cooldowns, do-not-contact rules, Saga transitions, audit events, and final metrics.
+Three independent specialist agents form the Blackboard: Bank/Network, Customer Behavior, and UX/Funnel.
+A Controller commits a diagnosis only when evidence and agreement are sufficient; disagreement or insufficient confidence goes to human review.
+High-risk/high-value actions require three independent safety verifiers with a 2-of-3 quorum.
+The Saga executes multi-step recovery workflows and logs every state transition.
+Failed, timed-out, malformed, or unusable AI responses must fall back to human review, never to a guessed action.
+Synthetic data contains hidden ground truth so diagnosis and recovery performance can be measured honestly.
+No LLM may override a deterministic safety rule.
+3. Target Technology Stack
+Backend: Python + FastAPI + Pydantic
+AI: Anthropic Claude API; multiple independent calls with different specialist prompts
+Orchestration: Custom lightweight Python orchestration/state machine; no LangGraph/CrewAI required
+Database: SQLite initially; structure for PostgreSQL migration
+Frontend: React + Vite + Tailwind CSS + Recharts
+Data: Python synthetic-data generator; 200–500 realistic records
+Testing: Python unit/integration tests plus frontend build validation
+4. End-to-End Pipeline
+Synthetic failures → Ingest → Blackboard diagnosis → Controller convergence → Deterministic Policy Engine → Quorum Gate when required → Saga execution → Outcome simulation → Metrics → Dashboard + Audit Trail
+PHASE 0 — Foundations, Dataset & Database
+Inspect the root folder and preserve useful existing files.
+Create professional backend/frontend/data/scripts/docs structure.
+Create configuration, environment handling, logging, and database initialization.
+Implement the synthetic dataset generator for 200–500 records across the required failure types.
+Include hidden ground truth: correct diagnosis, expected outcome, recoverable amount, synthetic probabilities, risk/contact attributes, and related evaluation fields.
+Create relational models/tables for cases, agent analyses, diagnoses, policies/decisions, quorum votes, Saga executions/steps, append-only events, outcomes, and optional metric snapshots.
+Create .env.example and ensure secrets are never hard-coded.
+Implement mock/live AI mode configuration.
+Add seed/reset scripts.
+Acceptance: data can be generated, loaded into SQLite, queried, reset, and the application starts cleanly.
+PHASE 1 — Blackboard Diagnosis
+Implement three independent specialist agents: Bank/Network Signal, Customer Behavior, and UX/Funnel.
+Each agent must return validated structured JSON through Pydantic schemas.
+Run the three agents concurrently where practical, with controlled concurrency.
+Implement prompts that make each specialist focus on a different evidence source.
+Implement mock-mode responses so the complete system works without an API key.
+Implement malformed-output, timeout, API-error, and invalid-response handling.
+Implement the Controller that validates responses, evaluates agreement/confidence, commits a final diagnosis only when appropriate, and otherwise marks the case needs_review.
+Do not select the highest-confidence agent blindly.
+Store every agent hypothesis and the Controller decision.
+Acceptance: a case visibly shows three hypotheses, confidence, evidence/reasoning summary, agreement/disagreement, and final diagnosis or needs_review.
+PHASE 2 — Deterministic Policy Engine
+Create a transparent policy registry/table mapping diagnosis categories to pre-approved actions.
+Implement insufficient_funds → retry later and optionally offer alternative payment method.
+Implement issuer_down → retry soon without unnecessary customer contact.
+Implement risk_block → no automatic retry and human escalation.
+Implement user_abandoned → reminder/nudge with maximum contact count and cooldown.
+Implement overdue_receivable → controlled promise-to-pay sequence with contact limits and do-not-contact enforcement.
+Enforce maximum retries, maximum contacts, cooldown windows, risk restrictions, amount thresholds, and escalation rules in deterministic code.
+Ensure an LLM cannot change or bypass the policy.
+Acceptance: every committed diagnosis resolves to a deterministic permitted action set, or a deterministic stop/escalation.
+PHASE 3 — Saga Execution & Event Sourcing
+Implement the recovery workflow as an explicit state machine/Saga.
+Support states such as CREATED, INGESTED, DIAGNOSING, DIAGNOSED, NEEDS_REVIEW, POLICY_APPROVED, QUORUM_PENDING, QUORUM_APPROVED, QUORUM_REJECTED, EXECUTING, WAITING_RETRY, CONTACTING_CUSTOMER, COMPLETED, STOPPED, ESCALATED, and FAILED.
+Implement explicit transitions and prevent invalid transitions.
+Implement multi-step workflows such as retry → alternative method → communication → escalation where applicable.
+Implement compensation/backoff behavior where appropriate.
+Create immutable append-only audit events for every significant action and transition.
+Each event should include event_id, case_id, event_type, timestamp, actor, payload, and correlation_id.
+A single failed case must not crash a full batch.
+Acceptance: a diagnosed case can flow through a complete logged recovery attempt, with no undefined state and a reconstructable audit trail.
+PHASE 4 — Quorum Gate
+Identify actions that are high-risk/high-value and require additional approval.
+Create three independent Claude verifier calls with a strict structured response such as safe, confidence, reason, and concerns.
+Implement deterministic 2-of-3 voting.
+2/3 approve → action may proceed.
+1/3 or 0/3 approve → action is blocked and escalated.
+Log every individual vote and the final quorum result.
+Never allow a verifier or diagnosis agent to bypass the quorum.
+Create deterministic mock scenarios for 3/3, 2/3, 1/3, and 0/3 outcomes.
+Acceptance: the dashboard can demonstrate a real quorum split that pauses/block an action and escalates to human review.
+PHASE 5 — Outcome Simulation & Metrics
+Implement a payment/recovery outcome simulator because no real payment gateway is available.
+Use hidden ground truth and realistic probabilities rather than making correct actions succeed 100% of the time.
+Use seeded randomness where useful so demos/tests can be reproduced.
+Calculate total cases, recovered revenue, recovery rate, diagnosis accuracy, automatic resolution percentage, correct escalation percentage, policy-stopped percentage, quorum approval/rejection rate, disagreement count, human-review count, average recovery amount, and recovery by diagnosis/payment method.
+Make ₹ Recovered a first-class metric.
+Ensure metrics are calculated from actual stored events/outcomes rather than hard-coded demo numbers.
+Acceptance: a complete batch produces defensible metrics and the values can be traced back to cases/events/outcomes.
+PHASE 6 — FastAPI Backend & API Integration
+Expose health, dataset, case, diagnosis, recovery, batch, metrics, dashboard, agent, quorum, Saga, and audit endpoints.
+Use clean Pydantic request/response schemas.
+Provide OpenAPI documentation.
+Support running an entire batch from an API call.
+Expose enough status information for a live dashboard.
+Handle validation and server errors cleanly.
+Add appropriate pagination/filtering for case and event lists.
+Acceptance: the complete backend pipeline can be operated through documented APIs without direct database manipulation.
+PHASE 7 — React Dashboard
+Build a polished fintech/recovery operations dashboard rather than a generic CRUD interface.
+Create KPI cards: Total Failed Payments, ₹ Recovered, Recovery Rate, Diagnosis Accuracy, Auto-Resolved, Human Escalations.
+Create charts for recovery by diagnosis, failure distribution, recovered revenue over time, AI agreement/disagreement, and outcome distribution.
+Add a live activity/event feed.
+Add a Run Recovery Batch action that reflects real backend processing.
+Create a case-detail investigation page.
+Show payment details, Blackboard agent outputs, Controller result, policy decision, quorum votes, Saga timeline, outcome, and final audit trail.
+Create a Human Review Queue for disagreement, low confidence, malformed AI output, quorum failure, policy restrictions, and unexpected errors.
+Make the architecture understandable to a judge within approximately 30 seconds.
+Acceptance: frontend builds, connects to backend, displays actual data, and supports the full demo flow.
+PHASE 8 — Reliability, Security & Failure Handling
+Test malformed/incomplete records.
+Test Claude timeout, rate-limit, authentication, malformed JSON, invalid schema, and unavailable API scenarios.
+Every AI failure must become needs_review/human escalation rather than a guess.
+Verify policy cannot be overridden by AI.
+Verify retry limits cannot be exceeded.
+Verify do-not-contact cannot be bypassed.
+Verify risk-block cases cannot be blindly retried.
+Verify quorum cannot be bypassed.
+Verify audit events are append-only.
+Add structured logging and correlation IDs.
+Add configurable concurrency limits.
+Stress-test the complete batch at full dataset size.
+Acceptance: one broken case does not stop the batch and all safety invariants remain enforced.
+PHASE 9 — Testing & Validation
+Unit-test dataset generation, Controller agreement, confidence handling, policy mapping, stopping rules, retry/contact limits, do-not-contact, quorum voting, Saga transitions, event creation, outcome simulation, and metric calculations.
+Add integration tests for case → diagnosis → policy → quorum → Saga → outcome.
+Test clean agreement, Blackboard disagreement, quorum approval, quorum split, policy stop, do-not-contact, and AI failure.
+Test both mock and live configuration paths where practical.
+Run backend tests and frontend build checks.
+Fix failures rather than ignoring or suppressing them.
+Acceptance: the test suite passes and the critical safety rules have automated coverage.
+PHASE 10 — Demo Scenarios & Hackathon Polish
+Create seeded demo scenarios that reliably show the product's strongest moments.
+Demo 1: clean diagnosis → appropriate recovery → recovered revenue.
+Demo 2: Blackboard disagreement → needs human review.
+Demo 3: accepted diagnosis → quorum split → action blocked/escalated.
+Demo 4: policy stop because retry limit is already reached.
+Demo 5: user abandonment where do-not-contact prevents a reminder.
+Ensure mock mode can reproduce these scenarios without API cost.
+Polish dashboard labels, statuses, loading/error states, empty states, and visual hierarchy.
+Keep animations and visual effects restrained and useful.
+Acceptance: the complete demo can be run start-to-finish repeatedly without surprises.
+PHASE 11 — Documentation & Final Delivery
+Create README.md covering problem, solution, architecture, setup, environment variables, backend/frontend startup, data generation, tests, mock/live modes, demo flow, metrics, limitations, and future improvements.
+Create docs/architecture.md explaining Blackboard, Controller, Policy Engine, Quorum, Saga, Event Sourcing, Outcome Simulation, and the AI-vs-deterministic boundary.
+Create docs/api.md or equivalent API documentation if useful.
+Create docs/demo.md with exact demo steps and expected moments.
+Document important engineering decisions and assumptions.
+Perform a final repository review for dead code, broken imports, hard-coded secrets, placeholder functions, TODOs that block the demo, and unnecessary dependencies.
+Acceptance: a new developer can clone/open the project and understand how to run and demonstrate it without needing undocumented context.
+5. Canonical Failure Types and Actions
+6. Required Data Model
+cases — payment/recovery case and source payment information.
+agent_analyses — every specialist analysis and structured response.
+diagnoses — Controller result and convergence metadata.
+policy_decisions — deterministic policy decision and allowed actions.
+quorum_votes — each verifier vote plus final quorum result.
+saga_executions — overall workflow state.
+saga_steps — individual workflow actions and outcomes.
+events — immutable append-only audit trail.
+outcomes — simulated recovery result and recovered amount.
+metrics_snapshots — optional precomputed/aggregated metrics.
+7. Required API Surface
+GET /api/health
+POST /api/dataset/generate
+POST /api/dataset/reset
+GET /api/cases
+GET /api/cases/{case_id}
+POST /api/cases/{case_id}/diagnose
+POST /api/cases/{case_id}/recover
+POST /api/batch/run
+GET /api/batch/{run_id}
+GET /api/metrics
+GET /api/metrics/summary
+GET /api/cases/{case_id}/events
+GET /api/cases/{case_id}/agents
+GET /api/cases/{case_id}/quorum
+GET /api/cases/{case_id}/saga
+GET /api/dashboard/overview
+8. Suggested Project Structure
+recoverly/
+├── backend/
+│   ├── app/
+│   │   ├── main.py
+│   │   ├── config.py
+│   │   ├── database.py
+│   │   ├── api/
+│   │   ├── models/
+│   │   ├── schemas/
+│   │   ├── services/
+│   │   ├── agents/
+│   │   ├── orchestration/
+│   │   ├── policies/
+│   │   ├── saga/
+│   │   ├── simulation/
+│   │   ├── metrics/
+│   │   └── utils/
+│   ├── tests/
+│   └── requirements.txt
+├── frontend/
+│   ├── src/
+│   │   ├── components/
+│   │   ├── pages/
+│   │   ├── hooks/
+│   │   ├── services/
+│   │   └── types/
+│   └── package.json
+├── data/
+│   └── generated/
+├── scripts/
+├── docs/
+├── .env.example
+├── .gitignore
+└── README.md
+9. Phase-Gate Rule
+Do not move to the next phase simply because files have been created. A phase is complete only when its acceptance criteria work. After each phase, run the relevant tests/commands, inspect actual output, fix errors, and then proceed.
+Never fake successful execution.
+Never leave placeholder implementations for a core feature while declaring the phase complete.
+Do not ask for confirmation for minor engineering decisions; make a reasonable choice, document it, and continue.
+Ask only when a decision would fundamentally alter the architecture or product behavior.
+Preserve all existing useful work in the root folder.
+Keep the Blackboard, Quorum, Saga, Policy Engine, and event-sourcing concepts explicit in the code so judges can understand them.
+10. Final End-to-End Acceptance Test
+From the root directory, the finished project must support: starting the backend, starting the frontend, generating or loading demo data, opening the dashboard, running the recovery batch, observing diagnosis/consensus/policy/quorum/Saga processing, seeing recovered revenue and metrics, opening an individual case, and inspecting its complete audit trail.
+For every case, the system should make it possible to answer: What failed? Why did it fail? What did each AI specialist think? Did they agree? What diagnosis was committed? What policy applied? Was quorum required? What did the quorum vote? What action occurred? What happened in the Saga? Was money recovered? Why did the system stop or escalate?
+11. Core Product Invariants
+Diagnose before acting.
+Multiple independent opinions for ambiguous diagnosis.
+Disagreement is a valid outcome, not an error to hide.
+Deterministic policy controls what the system is allowed to do.
+Risky actions require quorum approval.
+AI cannot override safety constraints.
+Every important action is auditable.
+AI failure means human review, not guessing.
+Synthetic ground truth is never exposed to the agents.
+Metrics must be calculated from actual execution results.
+The system must be demonstrable in mock mode without a live payment gateway.
+12. Implementation Command for the AI Coding Agent
+Read this document completely before implementing anything. Treat it as the canonical phase-wise implementation plan for Recoverly. Start by inspecting the current root directory. Then implement Phase 0 and validate it before moving to Phase 1. Continue phase by phase through Phase 11. Maintain the complete architectural context across phases. Do not simplify away Blackboard, Controller, Policy Engine, Quorum, Saga, event sourcing, hidden ground truth, mock mode, human review, or reliability handling. Build the actual working application, test it continuously, and fix implementation failures before proceeding.
+
+APPENDIX A — CANONICAL FOLDER & FILE STRUCTURE
+This folder structure is part of the architecture and must be maintained throughout implementation. Amazon Q must NOT reorganize the project arbitrarily between phases. New files must be placed in the appropriate existing module. If a new folder is genuinely required, document why it is needed and keep the overall separation of concerns intact.
+recoverly/
+│
+├── backend/
+│   ├── app/
+│   │   ├── __init__.py
+│   │   ├── main.py
+│   │   ├── config.py
+│   │   ├── database.py
+│   │   ├── dependencies.py
+│   │   │
+│   │   ├── api/
+│   │   │   ├── __init__.py
+│   │   │   ├── health.py
+│   │   │   ├── cases.py
+│   │   │   ├── batch.py
+│   │   │   ├── dataset.py
+│   │   │   ├── metrics.py
+│   │   │   └── dashboard.py
+│   │   │
+│   │   ├── models/
+│   │   │   ├── __init__.py
+│   │   │   ├── case.py
+│   │   │   ├── agent_analysis.py
+│   │   │   ├── diagnosis.py
+│   │   │   ├── policy_decision.py
+│   │   │   ├── quorum.py
+│   │   │   ├── saga.py
+│   │   │   ├── event.py
+│   │   │   ├── outcome.py
+│   │   │   └── metric.py
+│   │   │
+│   │   ├── schemas/
+│   │   │   ├── __init__.py
+│   │   │   ├── case.py
+│   │   │   ├── agent.py
+│   │   │   ├── diagnosis.py
+│   │   │   ├── policy.py
+│   │   │   ├── quorum.py
+│   │   │   ├── saga.py
+│   │   │   ├── event.py
+│   │   │   └── metrics.py
+│   │   │
+│   │   ├── agents/
+│   │   │   ├── __init__.py
+│   │   │   ├── base.py
+│   │   │   ├── bank_network_agent.py
+│   │   │   ├── customer_behavior_agent.py
+│   │   │   ├── ux_funnel_agent.py
+│   │   │   ├── quorum_verifier.py
+│   │   │   ├── prompts/
+│   │   │   │   ├── bank_network.txt
+│   │   │   │   ├── customer_behavior.txt
+│   │   │   │   ├── ux_funnel.txt
+│   │   │   │   └── quorum_verifier.txt
+│   │   │   └── client.py
+│   │   │
+│   │   ├── orchestration/
+│   │   │   ├── __init__.py
+│   │   │   ├── blackboard.py
+│   │   │   ├── controller.py
+│   │   │   ├── pipeline.py
+│   │   │   └── batch_runner.py
+│   │   │
+│   │   ├── policies/
+│   │   │   ├── __init__.py
+│   │   │   ├── registry.py
+│   │   │   ├── rules.py
+│   │   │   ├── evaluator.py
+│   │   │   └── stopping_rules.py
+│   │   │
+│   │   ├── quorum/
+│   │   │   ├── __init__.py
+│   │   │   ├── gate.py
+│   │   │   └── voting.py
+│   │   │
+│   │   ├── saga/
+│   │   │   ├── __init__.py
+│   │   │   ├── state_machine.py
+│   │   │   ├── states.py
+│   │   │   ├── transitions.py
+│   │   │   ├── executor.py
+│   │   │   └── compensation.py
+│   │   │
+│   │   ├── events/
+│   │   │   ├── __init__.py
+│   │   │   ├── event_store.py
+│   │   │   ├── event_types.py
+│   │   │   └── audit_service.py
+│   │   │
+│   │   ├── simulation/
+│   │   │   ├── __init__.py
+│   │   │   ├── outcome_engine.py
+│   │   │   ├── probability.py
+│   │   │   └── seed.py
+│   │   │
+│   │   ├── metrics/
+│   │   │   ├── __init__.py
+│   │   │   ├── calculator.py
+│   │   │   └── aggregations.py
+│   │   │
+│   │   ├── services/
+│   │   │   ├── __init__.py
+│   │   │   ├── case_service.py
+│   │   │   ├── recovery_service.py
+│   │   │   ├── human_review_service.py
+│   │   │   └── dataset_service.py
+│   │   │
+│   │   └── utils/
+│   │       ├── __init__.py
+│   │       ├── logging.py
+│   │       ├── ids.py
+│   │       └── validation.py
+│   │
+│   ├── tests/
+│   │   ├── unit/
+│   │   │   ├── test_dataset.py
+│   │   │   ├── test_controller.py
+│   │   │   ├── test_policies.py
+│   │   │   ├── test_quorum.py
+│   │   │   ├── test_saga.py
+│   │   │   ├── test_events.py
+│   │   │   ├── test_simulation.py
+│   │   │   └── test_metrics.py
+│   │   ├── integration/
+│   │   │   ├── test_recovery_pipeline.py
+│   │   │   ├── test_batch.py
+│   │   │   └── test_api.py
+│   │   └── fixtures/
+│   │
+│   ├── requirements.txt
+│   └── pytest.ini
+│
+├── frontend/
+│   ├── src/
+│   │   ├── main.jsx
+│   │   ├── App.jsx
+│   │   ├── api/
+│   │   │   ├── client.js
+│   │   │   ├── cases.js
+│   │   │   ├── batch.js
+│   │   │   ├── metrics.js
+│   │   │   └── dashboard.js
+│   │   │
+│   │   ├── components/
+│   │   │   ├── layout/
+│   │   │   ├── dashboard/
+│   │   │   ├── cases/
+│   │   │   ├── blackboard/
+│   │   │   ├── quorum/
+│   │   │   ├── saga/
+│   │   │   ├── audit/
+│   │   │   ├── human-review/
+│   │   │   └── common/
+│   │   │
+│   │   ├── pages/
+│   │   │   ├── Dashboard.jsx
+│   │   │   ├── Cases.jsx
+│   │   │   ├── CaseDetail.jsx
+│   │   │   └── HumanReview.jsx
+│   │   │
+│   │   ├── hooks/
+│   │   ├── services/
+│   │   ├── types/
+│   │   ├── utils/
+│   │   └── styles/
+│   │
+│   ├── package.json
+│   ├── vite.config.js
+│   └── tailwind.config.js
+│
+├── data/
+│   ├── generated/
+│   │   ├── .gitkeep
+│   │   └── demo/
+│   └── README.md
+│
+├── scripts/
+│   ├── generate_dataset.py
+│   ├── seed_database.py
+│   ├── reset_database.py
+│   └── run_demo.py
+│
+├── docs/
+│   ├── architecture.md
+│   ├── api.md
+│   ├── demo.md
+│   ├── decisions.md
+│   └── phase-progress.md
+│
+├── .env.example
+├── .gitignore
+├── README.md
+└── docker-compose.yml (optional, only if genuinely useful)
+
+APPENDIX B — FOLDER OWNERSHIP RULES
+APPENDIX C — PHASE → FOLDER MAPPING
+APPENDIX D — CONTEXT PRESERVATION RULE
+This section is mandatory for AI coding agents. The agent must treat the complete document as one continuous specification, not as isolated phase prompts. Before beginning any phase, it must understand the previous phases and preserve their contracts. A later phase may extend an earlier module, but must not silently replace its architecture or remove an earlier safety invariant.
+Do not rename or move core modules merely for stylistic reasons.
+Do not introduce a second implementation of Blackboard, Quorum, Saga, Policy Engine, or event sourcing.
+Do not duplicate business logic between API routes, services, frontend, and orchestration.
+Keep interfaces stable once established; if an interface must change, update all consumers and tests.
+Every phase must leave the project runnable.
+Every completed phase must have an entry in docs/phase-progress.md describing what was implemented, tests run, and any deliberate decisions.
+Every architectural deviation must be recorded in docs/decisions.md.
+Before modifying an existing module, inspect how it is already used elsewhere.
+Do not delete working functionality to simplify a later phase.
+The final implementation must preserve the original product concept: diagnose first, deterministic policy second, quorum for risky actions, Saga for execution, and complete auditability.
+APPENDIX E — REQUIRED INTERNAL INTERFACES
+The exact class/function names may change, but the responsibilities and boundaries below must remain explicit.
+APPENDIX F — REQUIRED DEMO DATA
+The generated/demo dataset must intentionally contain cases that exercise the architecture rather than producing only easy successes.
+Clean insufficient-funds agreement and successful retry.
+Issuer-down case where customer contact is unnecessary.
+Risk-block case that is stopped/escalated.
+User-abandoned case where reminder is permitted.
+User-abandoned case blocked by do-not-contact.
+Overdue receivable with controlled contact sequence.
+Blackboard disagreement case.
+Low-confidence case.
+Malformed/failed AI-response case.
+Quorum 3/3 approval case.
+Quorum 2/3 approval case.
+Quorum 1/3 rejection/escalation case.
+Retry-limit policy stop.
+Contact-limit policy stop.
+APPENDIX G — DEFINITION OF DONE
+The canonical folder structure exists and remains stable.
+Backend and frontend both start successfully.
+Database initializes without manual schema editing.
+Synthetic data generator creates realistic records with hidden ground truth.
+Blackboard agents run independently and return validated structured output.
+Controller correctly handles agreement and disagreement.
+Policy Engine is deterministic and enforceable.
+Quorum Gate performs 2-of-3 voting for risky actions.
+Saga executes recovery workflows through explicit states.
+Append-only audit events are persisted.
+Outcome simulation produces realistic non-deterministic recovery results while remaining reproducible when seeded.
+Metrics are calculated from actual execution results.
+FastAPI exposes the required pipeline.
+React dashboard displays live/actual backend data.
+Case detail exposes Blackboard, Controller, Policy, Quorum, Saga, Outcome, and Audit Trail.
+Human Review Queue exists and is populated by disagreement/failure/escalation cases.
+Mock mode works without an Anthropic API key.
+Live Claude mode uses environment-based secrets.
+AI failures never become automatic guesses.
+Unit and integration tests pass.
+README and architecture/demo documentation are complete.
+The full demo can be repeated reliably.
+APPENDIX H — MASTER AGENT INSTRUCTION
+IMPORTANT: This document is the canonical implementation specification. Read the complete document before changing the repository. Maintain the canonical folder structure and module ownership throughout all phases. Do not treat phases as independent projects. Each phase builds on the exact interfaces, data model, safety rules, and architecture established by previous phases. Before each phase, inspect the current repository and verify what is already implemented. Implement only what the current phase requires, but integrate it cleanly with all previous phases. After implementation, run tests and the relevant application/build commands. Fix errors before proceeding. Never replace a working architecture with a shortcut just to finish a phase. When a new file is needed, put it in the appropriate canonical folder. When a new dependency is needed, justify it. When an architectural decision changes, record it in docs/decisions.md. When a phase is completed, update docs/phase-progress.md. The final product must remain a coherent Recoverly system, not a collection of disconnected phase outputs.
