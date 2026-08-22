@@ -7,6 +7,7 @@ from datetime import datetime
 
 from backend.app.database import get_db
 from backend.app.models import Case, AgentAnalysis, Diagnosis, PolicyDecision, QuorumVote, QuorumGate, SagaExecution, Event, Outcome
+from backend.app.services import diagnose_case, recover_case
 
 router = APIRouter()
 
@@ -192,6 +193,97 @@ async def get_case(case_id: str, db: Session = Depends(get_db)):
     if not case:
         raise HTTPException(status_code=404, detail="Case not found")
     return case
+
+
+class DiagnoseRequest(BaseModel):
+    correlation_id: Optional[str] = None
+
+
+class DiagnoseResponse(BaseModel):
+    success: bool
+    status: str
+    message: str
+    diagnosis: Optional[DiagnosisResponse] = None
+
+
+class RecoverRequest(BaseModel):
+    correlation_id: Optional[str] = None
+
+
+class RecoverResponse(BaseModel):
+    success: bool
+    status: str
+    message: str
+    recovered_amount: Optional[float] = None
+    stopping_rules: Optional[list] = None
+    escalation_reason: Optional[str] = None
+    quorum_reasoning: Optional[str] = None
+
+
+@router.post("/cases/{case_id}/diagnose", response_model=DiagnoseResponse)
+async def diagnose_case_endpoint(
+    case_id: str,
+    request: DiagnoseRequest,
+    db: Session = Depends(get_db),
+):
+    case = db.query(Case).filter(Case.id == case_id).first()
+    if not case:
+        raise HTTPException(status_code=404, detail="Case not found")
+
+    try:
+        result = diagnose_case(db, case_id, request.correlation_id)
+        diagnosis_response = None
+        if result.get("diagnosis"):
+            diag = result["diagnosis"]
+            diagnosis_response = DiagnosisResponse(
+                id=diag.id,
+                category=diag.category.value if hasattr(diag.category, 'value') else diag.category,
+                confidence=diag.confidence,
+                convergence_status=diag.convergence_status.value if hasattr(diag.convergence_status, 'value') else diag.convergence_status,
+                agreeing_agents=diag.agreeing_agents,
+                disagreeing_agents=diag.disagreeing_agents,
+                controller_reasoning=diag.controller_reasoning,
+                requires_quorum=diag.requires_quorum,
+                escalated_to_human=diag.escalated_to_human,
+                created_at=diag.created_at,
+            )
+        return DiagnoseResponse(
+            success=result["success"],
+            status=result["status"],
+            message=result["message"],
+            diagnosis=diagnosis_response,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/cases/{case_id}/recover", response_model=RecoverResponse)
+async def recover_case_endpoint(
+    case_id: str,
+    request: RecoverRequest,
+    db: Session = Depends(get_db),
+):
+    case = db.query(Case).filter(Case.id == case_id).first()
+    if not case:
+        raise HTTPException(status_code=404, detail="Case not found")
+
+    try:
+        result = recover_case(db, case_id, request.correlation_id)
+        return RecoverResponse(
+            success=result["success"],
+            status=result["status"],
+            message=result["message"],
+            recovered_amount=result.get("recovered_amount"),
+            stopping_rules=result.get("stopping_rules"),
+            escalation_reason=result.get("escalation_reason"),
+            quorum_reasoning=result.get("quorum_reasoning"),
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 @router.get("/cases/{case_id}/agents", response_model=List[AgentAnalysisResponse])

@@ -226,7 +226,7 @@ Phase 5 - Outcome Simulation & Metrics: Implement payment/recovery outcome simul
   - `GET /api/metrics/summary` - KPI summary
   - `GET /api/metrics/dashboard` - Dashboard data (KPI, recent activity, case feed, breakdowns)
 - All metrics calculated from actual stored events/outcomes (no hardcoded values)
-- ₹ Recovered as first-class metric
+- Recovered as first-class metric
 
 ### Tests Run
 - Metrics calculator and aggregator imports: ✓
@@ -241,3 +241,44 @@ Phase 5 - Outcome Simulation & Metrics: Implement payment/recovery outcome simul
 
 ### Next Phase
 Phase 6 - FastAPI Backend & API Integration: Expose health, dataset, case, diagnosis, recovery, batch, metrics, dashboard, agent, quorum, Saga, and audit endpoints.
+
+## Phase 6 - FastAPI Backend & API Integration
+**Status**: Completed
+**Date**: 2025-08-22
+
+### Implemented
+- Created `backend/app/services/case_service.py` with `diagnose_case()` and `recover_case()` functions for single-case pipeline execution
+- Added `POST /api/cases/{case_id}/diagnose` endpoint to run Blackboard diagnosis on a single case
+- Added `POST /api/cases/{case_id}/recover` endpoint to run full recovery pipeline on a single case
+- Both endpoints support optional `correlation_id` for request tracing
+- Endpoints return structured Pydantic responses with diagnosis/recovery details
+- OpenAPI documentation generated for all endpoints
+- Updated `backend/app/services/__init__.py` to export new service functions
+- All required API surface from plan now exposed:
+  - GET /api/health
+  - POST /api/dataset/generate
+  - POST /api/dataset/reset
+  - GET /api/cases
+  - GET /api/cases/{case_id}
+  - POST /api/cases/{case_id}/diagnose (NEW)
+  - POST /api/cases/{case_id}/recover (NEW)
+  - POST /api/batch/run
+  - GET /api/batch/{run_id}
+  - GET /api/metrics
+  - GET /api/metrics/summary
+  - GET /api/cases/{case_id}/events
+  - GET /api/cases/{case_id}/agents
+  - GET /api/cases/{case_id}/quorum
+  - GET /api/cases/{case_id}/saga
+  - GET /api/dashboard/overview
+
+### Tests Run
+- Service functions tested directly: ✓ (diagnose_case and recover_case work correctly)
+- OpenAPI schema generation: ✓ (all endpoints documented)
+- Route registration: ✓ (all 24 routes registered including new diagnose/recover)
+- Database integration: ✓ (creates events, diagnoses, policy decisions, outcomes)
+- Audit trail: ✓ (complete append-only logging for single-case operations)
+- Error handling: ✓ (404 for missing cases, 500 for server errors)
+
+### Next Phase
+Phase 7 - React Dashboard: Build a polished fintech/recovery operations dashboard with KPI cards, charts, live activity feed, Run Recovery Batch action, case-detail investigation page, and Human Review Queue.
